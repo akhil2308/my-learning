@@ -1,24 +1,28 @@
-### **Dynamic Programming: Explained Simply**
+# Dynamic Programming
 
-**Dynamic Programming (DP)** = recursion + never solving the same subproblem twice. If a brute-force recursion keeps re-answering identical questions, cache the answers (memoization) or build them bottom-up in a table (tabulation).
+Recursion that refuses to solve the same small problem twice.
 
-DP applies when a problem has:
-1. **Overlapping subproblems** — the recursion tree revisits the same states
-2. **Optimal substructure** — the best answer is composed of best answers to smaller inputs
+## In plain words
 
----
+Some problems break into smaller versions of themselves, and those smaller versions keep coming up again and again. Dynamic programming, or DP, is the habit of writing each small answer down the first time you work it out, so the next time you need it you just look it up. That's it. The name sounds grand, but the idea is a notebook of answers you've already worked out. The hard part is never the notebook; it's deciding what each page of the notebook should mean.
 
-### **The Practical Recipe**
+## Why it matters: the problem
 
-1. **Define the state**: What does `dp[i]` (or `dp[i][j]`) *mean* in plain English? This is 80% of the work.
-2. **Write the recurrence**: How does `dp[i]` depend on smaller states?
-3. **Base cases**: What are the trivially known answers?
-4. **Order**: Memoize top-down (easy, natural) or tabulate bottom-up (faster, enables space optimization).
-5. **Optimize space**: If `dp[i]` only needs `dp[i-1]` and `dp[i-2]`, keep two variables instead of an array.
+Here's a backend version. You're writing a capacity planner for a Kubernetes cluster. Node types come in sizes of, say, four, eight and sixteen CPUs, and you need the fewest nodes that add up to exactly a target, like two hundred CPUs. The natural first attempt is recursion: "the fewest nodes for two hundred is one plus the best of the fewest for one ninety-six, one ninety-two, and one eighty-four". It's correct, and it's painfully slow, because the same sub-question, like "fewest nodes for one sixty", gets asked through thousands of different routes. The recursion tree keeps re-answering identical questions.
 
----
+**DP is recursion plus never solving the same subproblem twice.** If a brute-force recursion keeps re-answering identical questions, you either cache the answers, which is called memoization, or you build them from the bottom up in a table, which is called tabulation. Either way, the exponential tree collapses into a table you fill once.
 
-### **Top-Down vs Bottom-Up (Climbing Stairs, LC 70)**
+DP applies when a problem has two properties. First, **overlapping subproblems**: the recursion tree revisits the same states. Second, **optimal substructure**: the best answer is built from the best answers to smaller inputs. In practice it shows up in diffing tools, which use edit distance; in spell checkers; in route and cost planning; in sequence alignment; and in a huge share of "minimum cost" or "number of ways" interview questions.
+
+## How it works
+
+Let's use the simplest example there is: Climbing Stairs, LeetCode 70. You can climb one or two steps at a time. How many distinct ways are there to reach step n?
+
+Think about your very last move. You either arrived from step n minus one, with a single step, or from step n minus two, with a double step. So the ways to reach n are the ways to reach n minus one plus the ways to reach n minus two. With one step there's one way, and with two steps there are two ways: one plus one, or a single two.
+
+Now watch the waste in plain recursion. To get the answer for step five, you ask for four and three. Four asks for three and two. So "three" is computed twice already, and as n grows, the repeats multiply until the work roughly doubles with every extra step. Writing each answer down kills the repeats.
+
+Here are both styles side by side. The first is the plain recursion with a cache added on top; the second builds upwards with two rolling variables:
 
 ```python
 # Top-down: brute force recursion + @cache. Easiest to derive.
@@ -38,14 +42,39 @@ def climb(n):
     return b if n > 1 else a
 ```
 
-**Tip**: When stuck, write the plain recursion first, confirm it's correct, then slap `@cache` on it. Convert to bottom-up only if needed.
+In the top-down version, the `@cache` decorator from the `functools` module stores every result by its argument, so each step number is computed once. In the bottom-up version, `a` and `b` hold the answers for the two previous steps. Each loop iteration slides them forward: the new `b` is their sum. For step five, you go from one and two, to two and three, to three and five, to five and eight. The answer is eight. The final line handles n equal to one, where the loop never runs.
 
----
+The practical tip: **when you're stuck, write the plain recursion first, confirm it's correct, then put `@cache` on it.** Convert to bottom-up only if you need to.
 
-### **The Core Patterns (learn these, most problems are variants)**
+That gives a five-step recipe you can run on any DP problem.
 
-#### **1. Linear DP — House Robber (LC 198)**
-State: `dp[i]` = max money using houses `0..i`.
+1. Define the state. What does `dp[i]`, or `dp[i][j]`, mean in plain English? This is about eighty percent of the work.
+2. Write the recurrence. How does `dp[i]` depend on smaller states?
+3. Set the base cases. What are the trivially known answers?
+4. Choose the order. Memoize top-down, which is easy and natural, or tabulate bottom-up, which is faster and enables space optimization.
+5. Optimize space. If `dp[i]` only needs the previous one or two entries, keep two variables instead of a whole array.
+
+*Pause here: in Climbing Stairs, what does one entry of the table actually mean, in one sentence?*
+
+"The number of distinct ways to stand on step i." If you can't say a sentence like that for your table, you're not ready to write the recurrence yet. That sentence is step one of the recipe, and it's the step people skip.
+
+## The mental model
+
+Think of a restaurant kitchen during service. Lots of dishes share the same base components: a tomato sauce, a stock, a dough. A bad kitchen makes the sauce from scratch every time an order needs it. A good kitchen does prep work: it makes each base once, labels it, and puts it in a container on the shelf. When an order comes in, the cook assembles it from what's already on the shelf.
+
+Here's how it maps. A dish is the problem you were asked. A base component is a subproblem. The labelled container is a table entry, and the label is your state definition. "This dish is sauce plus pasta plus cheese" is the recurrence. The things you never have to cook, like salt and water, are the base cases. Top-down memoization is the cook who makes a sauce the first time an order needs it, then keeps it for the next order. Bottom-up tabulation is the morning prep shift that makes every base in order before service begins.
+
+Where the analogy breaks: a kitchen only preps what's on the menu. Bottom-up DP often fills in every entry of the table, including ones the final answer never needed. Top-down only computes what's actually reached, which is one reason it's sometimes the better choice.
+
+## The patterns, from simple to deep
+
+Most DP problems are variations on five core patterns. Learn these, and new problems start looking familiar.
+
+### Linear DP: House Robber, LeetCode 198
+
+The signal is a single row of items where you choose some, under a rule about neighbours, to maximize a total. In House Robber, you can't rob two adjacent houses. The state: `dp[i]` is the maximum money using houses zero through i. At each house you have two choices: skip it and keep the best so far, or rob it and add its money to the best from two houses back.
+
+This code keeps only the two numbers it needs, rolling them forward:
 
 ```python
 def rob(nums):
@@ -55,8 +84,15 @@ def rob(nums):
     return curr
 ```
 
-#### **2. Unbounded Knapsack — Coin Change (LC 322)**
-State: `dp[a]` = fewest coins to make amount `a`.
+`curr` is the best total up to the previous house, and `prev` is the best up to the house before that. The max chooses between skipping the current house, which keeps `curr`, and robbing it, which gives `prev` plus its money.
+
+Dry run on houses worth two, seven, nine, three and one. After the house worth two, the best is two. After seven, the best is seven. After nine, it's the larger of seven, or two plus nine, so eleven. After three, it's the larger of eleven, or seven plus three, so it stays eleven. After one, it's the larger of eleven, or eleven plus one, so twelve. The answer is twelve.
+
+### Unbounded knapsack: Coin Change, LeetCode 322
+
+The signal is "build up an amount from items you can reuse as often as you like", asking for the fewest items or the number of ways. That's the Kubernetes node problem from earlier. The state: `dp[a]` is the fewest coins to make amount a.
+
+This code fills the table from zero upwards, trying every coin as the last coin:
 
 ```python
 def coin_change(coins, amount):
@@ -69,8 +105,15 @@ def coin_change(coins, amount):
     return dp[amount] if dp[amount] != float('inf') else -1
 ```
 
-#### **3. Two-Sequence DP — Longest Common Subsequence (LC 1143)**
-State: `dp[i][j]` = LCS of `s1[:i]` and `s2[:j]`.
+Every entry starts at infinity, meaning "not reachable yet", and amount zero needs zero coins. For each amount, the recurrence says: if the last coin was c, the total is one plus the best for the amount minus c. If the final entry is still infinity, the amount can't be made, so return minus one.
+
+Dry run with coins one, two and five. Amount one needs one coin, and amount two needs one coin. Amount three is two plus one, so two coins, and amount four is two plus two, also two coins. Amount five is a single five-coin. Amount six is five plus one, two coins. Continue to eleven and you get five plus five plus one: three coins.
+
+### Two-sequence DP: Longest Common Subsequence, LeetCode 1143
+
+The signal is two strings or two sequences, and a question about how they line up. The state: `dp[i][j]` is the length of the longest common subsequence of the first i characters of the first string and the first j characters of the second. A subsequence keeps the order but may skip characters.
+
+This code fills a grid one row at a time:
 
 ```python
 def lcs(s1, s2):
@@ -85,42 +128,93 @@ def lcs(s1, s2):
     return dp[m][n]
 ```
 
-Edit Distance (72) is this same grid with different transitions.
+The grid has an extra row and column of zeros, standing for "an empty prefix", which is the base case. If the current characters match, you extend the best answer from the diagonal by one. If they don't, you take the better of dropping a character from either string. For "abcde" and "ace", the matches on a, c and e give three.
 
-#### **4. Grid DP — Unique Paths (62)**: `dp[i][j] = dp[i-1][j] + dp[i][j-1]`
-#### **5. Subsequence DP — Longest Increasing Subsequence (300)**: `dp[i]` = LIS ending at `i` (`O(n²)`, or `O(n log n)` with patience sorting)
+Edit Distance, LeetCode 72, is this same grid with different transitions: insert, delete and replace, each costing one. It's also, roughly, the idea behind line-based diff tools.
 
----
+### Grid DP: Unique Paths, LeetCode 62
 
-### **How to Spot DP**
-- "Count the number of ways to..."
-- "Minimum/maximum cost/path/length to reach..."
-- "Can you partition/form/reach..." (decision problems)
-- Choices at each step + brute force is exponential + inputs ≤ ~few thousand
+The signal is a grid where you move only right or down and count paths or minimize a cost. The recurrence: the ways to reach a cell are the ways to reach the cell above plus the ways to reach the cell to the left.
 
-### **DP vs Greedy vs Backtracking**
-- **Greedy**: local best choice is provably globally safe → no table needed
-- **DP**: must consider multiple choices, but subproblems repeat → cache
-- **Backtracking**: need to enumerate actual solutions, subproblems don't collapse
+This code fills the grid with that sum, starting from a top row and left column of ones:
 
-### **Related LeetCode Problems**
-- Climbing Stairs (70) — Easy
-- House Robber (198) — Medium
-- Coin Change (322) — Medium
-- Longest Increasing Subsequence (300) — Medium
-- Longest Common Subsequence (1143) — Medium
-- Edit Distance (72) — Medium
-- Partition Equal Subset Sum (416) — Medium
+```python
+def unique_paths(m, n):
+    dp = [[1] * n for _ in range(m)]
+    for i in range(1, m):
+        for j in range(1, n):
+            dp[i][j] = dp[i-1][j] + dp[i][j-1]
+    return dp[m-1][n-1]
+```
 
----
+The first row and first column are all ones, because there's only one way to walk along an edge. For a three by three grid, the bottom-right cell ends up at six.
 
-## Practice Rep (25 min, pass/fail) — Timed Warmup
+### Subsequence DP: Longest Increasing Subsequence, LeetCode 300
 
-One problem, one timer, no notes: **322 Coin Change (Medium, 25 min)**.
+The signal is a single sequence and "longest" or "longest increasing". The state: `dp[i]` is the length of the longest increasing subsequence that ends exactly at index i. Insisting that it ends at i is what makes the recurrence possible: you look back at every earlier, smaller element and extend its best by one. That costs order of n squared.
 
-Unbounded knapsack, bottom-up: `dp[amount] = min(dp[amount - coin] + 1)` over coins, `dp[0] = 0`, infinity elsewhere, answer is `dp[target]` or −1. State the recurrence in English *before* typing — "fewest coins for amount a = 1 + best over each last-coin choice."
+This code is the straightforward order n squared version:
 
-**Pass:** accepted within 25 min, ≤2 submissions, recurrence written as a comment before the loop, O(amount × coins) tabulation (no naive recursion TLE).
-**Fail:** timer expires, memoized recursion that blows the stack on amount=10⁴ (know why tabulation dodges it), or the −1 case patched in after a wrong answer.
+```python
+def length_of_lis(nums):
+    dp = [1] * len(nums)
+    for i in range(len(nums)):
+        for j in range(i):
+            if nums[j] < nums[i]:
+                dp[i] = max(dp[i], dp[j] + 1)
+    return max(dp, default=0)
+```
 
-Rotation (next warmup cycles): 198 → 300 → 416 → 139. From [leveling-system.json](../../leveling-system.json) Level 5.
+Every element on its own is a subsequence of length one. For each i, the inner loop checks every earlier smaller value and extends it.
+
+There's a faster order n log n version, based on the patience sorting idea. You keep a list of the smallest possible "tail" value for an increasing subsequence of each length, and binary search where each new number fits:
+
+```python
+from bisect import bisect_left
+
+def length_of_lis_fast(nums):
+    tails = []
+    for x in nums:
+        i = bisect_left(tails, x)
+        if i == len(tails):
+            tails.append(x)
+        else:
+            tails[i] = x
+    return len(tails)
+```
+
+`bisect_left` finds the first tail that's at least x. If x is bigger than every tail, it extends the longest subsequence. Otherwise it replaces that tail with a smaller value, which leaves more room to grow later. The length of `tails` is the answer, although the list itself is not necessarily a real subsequence.
+
+*Pause here: Coin Change and Climbing Stairs look different. Why are they really the same shape?*
+
+Both say "the answer for this amount depends on the answers for this amount minus each allowed step". In Climbing Stairs, the steps are one and two, and you add the counts. In Coin Change, the steps are the coin values, and you take the minimum. Once you see "the last move" as the choice, a whole family of problems collapses into one.
+
+## Spotting DP, and telling it apart
+
+The phrases that should make you think of DP are: "count the number of ways to", "the minimum or maximum cost, path, or length to reach", and decision questions like "can you partition, form, or reach". The deeper signal is that there are choices at each step, brute force is exponential, and the inputs go up to roughly a few thousand, which is small enough for a table.
+
+DP sits between two neighbours. **Greedy** is when the locally best choice is provably safe for the whole problem, so you don't need a table at all. **DP** is when you must consider several choices, but the subproblems repeat, so you cache them. **Backtracking** is when you need to list the actual solutions, and the subproblems don't collapse into each other. See [backtracking](backtracking.md) for that side.
+
+Imagine it's 2 a.m. and the capacity planner from earlier starts throwing `RecursionError` in production. In testing it handled targets of a few hundred CPUs. Then someone asked it about a target of ten thousand, and the memoized recursion went ten thousand calls deep. Python's default recursion limit is about a thousand frames, so it fell over. The bottom-up table has no call stack at all, so it handles the same input without blinking. That's the main practical reason to convert top-down to bottom-up.
+
+## Practice rep
+
+Timed warmup, 25 minutes, pass or fail. One problem, one timer, no notes: **LeetCode 322, Coin Change, Medium, 25 minutes.**
+
+This is unbounded knapsack, bottom-up: the entry for an amount is the minimum, over all coins, of the entry for that amount minus the coin, plus one. The entry for zero is zero, everything else starts at infinity, and the answer is the entry for the target, or minus one. State the recurrence in English before typing: "the fewest coins for amount a is one plus the best over each choice of last coin."
+
+**Pass:** accepted within 25 minutes, with two submissions or fewer, the recurrence written as a comment before the loop, and an order of amount times coins tabulation, with no naive recursion hitting the time limit.
+
+**Fail:** the timer expires, you write a memoized recursion that blows the stack at an amount of ten to the fourth, and you should know why tabulation dodges that, or the minus one case gets patched in after a wrong answer.
+
+Rotation for the next warmup cycles: 198, then 300, then 416, then 139. This comes from [leveling-system.json](../../leveling-system.json), Level 5.
+
+## Related LeetCode problems
+
+- Climbing Stairs, number 70, Easy.
+- House Robber, number 198, Medium.
+- Coin Change, number 322, Medium.
+- Longest Increasing Subsequence, number 300, Medium.
+- Longest Common Subsequence, number 1143, Medium.
+- Edit Distance, number 72, Medium.
+- Partition Equal Subset Sum, number 416, Medium.
