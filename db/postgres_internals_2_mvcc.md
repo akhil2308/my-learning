@@ -1,16 +1,56 @@
-# Postgres Internals 2: MVCC & Locking — readers never block writers because "update" secretly means "insert plus obituary"
+# Postgres Internals 2: MVCC and Locking
 
 **Level 10 · The Vault · Session 11 · [INTERVIEW-CRITICAL]**
 
-## TL;DR
+*Readers never block writers, because "update" secretly means "insert plus obituary".*
 
-- Postgres never updates in place: every `UPDATE`/`DELETE` creates a **new tuple version** / marks the old one dead via `xmin`/`xmax` transaction IDs on the tuple header. Each transaction reads through a **snapshot** that filters versions — that's MVCC.
-- Consequence #1: **readers and writers never block each other.** Consequence #2: dead versions pile up — **VACUUM is not optional hygiene, it's the other half of the design.**
-- Isolation levels in Postgres: **Read Committed** (default — snapshot per *statement*), **Repeatable Read** (snapshot per *transaction*), **Serializable** (RR + predicate tracking, may abort you). Dirty reads don't exist in Postgres at all.
-- Read Committed's signature anomaly is the **lost update** (read-then-write races between statements). Fix with `SELECT ... FOR UPDATE`, atomic single statements, or optimistic version checks — same hierarchy as [threads_locks_queues.md](../fundamentals/concurrency/threads_locks_queues.md), one layer up.
-- **Deadlocks are detected, not prevented**: Postgres waits `deadlock_timeout` (1 s), finds the cycle, kills one victim. Your job: consistent lock ordering + short transactions + retry logic.
+## In plain words
 
-## Mental Model
+When you change a row in Postgres, it doesn't overwrite the old row. It writes a new copy and marks the old one as replaced. Each query looks at the table through a snapshot, a frozen idea of which changes had finished when it started, and sees only the copies that match that snapshot. So a long report can keep reading the old balance while a payment writes the new one, and neither waits for the other. The price is that old copies pile up, and a background cleaner called VACUUM has to remove them. This whole design is called Multi-Version Concurrency Control, or MVCC.
+
+## Why it matters: the problem
+
+Picture a FastAPI wallet service. Two requests arrive at the same moment to deduct 30 from account 7, which has a balance of 100. Your code does what feels natural: `SELECT balance`, compute 100 minus 30 in Python, then `UPDATE ... SET balance = 70`. Both requests read 100, both write 70, and one deduction simply vanishes. No error, no warning. That's a **lost update**, and it happens at Postgres's default isolation level.
+
+Then there's the opposite failure. Someone leaves a `psql` session open inside a transaction over the weekend, or a LangGraph worker opens a transaction and then waits on a slow LLM call. That one idle transaction stops VACUUM from cleaning anything newer than its snapshot, across the whole database. Tables bloat, queries crawl, and in the worst case the cluster creeps towards transaction-ID wraparound.
+
+MVCC explains both. It's why Postgres reads scale so well, why your read-then-write code races, which isolation level catches which bug, and why VACUUM is not optional hygiene but **the other half of the design**.
+
+## How it works
+
+Let's follow two sessions racing on the same statement: `UPDATE accounts SET balance = balance - 30 WHERE id = 7`.
+
+Every row version, or tuple, carries two transaction IDs in its header. `xmin` is the transaction that created this version. `xmax` is the transaction that deleted or replaced it, and it's empty while the version is current.
+
+**Step one, session A updates.** Session A is running as transaction 105. It finds the current version of row 7, version 1, with balance 100, `xmin` of 90 and an empty `xmax`. It stamps `xmax = 105` on version 1, and inserts version 2, with balance 70 and `xmin = 105`. Nothing is overwritten. A now holds the row lock on row 7, which any `UPDATE` takes implicitly, until it commits or rolls back.
+
+**Step two, a reader arrives.** Meanwhile transaction 100, a long report that started earlier, selects row 7. Its snapshot says transaction 105 hadn't committed when the report began. So version 1 is still visible to it, and it reads 100. **No blocking, and no dirty read.** Visibility is worked out per tuple, roughly like this: was `xmin` committed and visible to my snapshot? Is `xmax` empty, uncommitted, or invisible to me? If both answers are yes, I see this version.
+
+**Step three, session B tries the same update.** B has to lock the same row, so it **blocks** and waits for A. Readers don't block writers, but writers do block writers. A commits. Now there's a fork in the road, depending on isolation level.
+
+Under **Read Committed**, the default, B re-fetches the latest committed version, version 2 with balance 70, and applies its own update to get 40. That's correct here, because the update is relative to the current value and it's one atomic statement. But split it into a `SELECT` and then an `UPDATE ... SET balance = 70 - 30` computed in app code, and B works from a stale read. That's the lost update, the database twin of a Python race condition.
+
+Under **Repeatable Read**, B's snapshot covers the whole transaction and still shows version 1. Updating a row that changed underneath that snapshot raises `ERROR: could not serialize access due to concurrent update`. Your app must **retry the transaction**. Repeatable Read turns silent anomalies into loud errors.
+
+*Pause here: Repeatable Read caught the conflicting update. Is it now fully safe?*
+
+Not quite. It catches two transactions writing the same row, but not two transactions writing different rows based on what they both read. That's write skew, and only Serializable catches it. We'll get to it in the types section.
+
+**Step four, the bill arrives through VACUUM.** Version 1 is dead once no running snapshot can see it any more. Autovacuum reclaims dead tuples, maintains the visibility map that index-only scans rely on ([session 10](postgres_internals_1_storage.md)), and, critically, **freezes** old tuples. Transaction IDs are only 32 bits, so they wrap around, and freezing marks old rows as "visible to everyone forever" so they never appear to be from the future. If freezing falls too far behind, Postgres protects itself by refusing to start new write transactions until you vacuum. That's an outage, and it has taken down real companies.
+
+## The mental model
+
+Think of a shared office whiteboard, the one where the team tracks how much budget is left. The rule is that nobody ever erases anything. To change the number, you cross out the old line, write your name next to the crossing-out, and write the new number below it with your name. That's `xmax` on the old version and `xmin` on the new one.
+
+Anyone glancing at the board brings a note saying "I trust only changes signed by people who had finished before I looked." That note is the snapshot. So someone who started reading before you finished your edit still sees the old number, and nobody has to wait for anybody to read.
+
+Two people who want to change the same line at the same time do have to queue: only one person can hold the marker for a line at once. That's the row lock.
+
+Eventually the board fills up with crossed-out lines. A cleaner comes round and wipes away lines that nobody could possibly still be looking at. That's VACUUM. And if one colleague has been staring at the board since Monday with a very old note, the cleaner can't wipe anything newer than Monday. That's the long-running transaction pinning the vacuum horizon.
+
+Where the analogy breaks: on a real whiteboard you'd see all the crossed-out lines at once. In Postgres, each query sees exactly one version per row, the one its snapshot allows, and never the history.
+
+The diagram shows one heap page for account 7 with two versions. Version 1 has balance 100, created by transaction 90 and deleted by 105. Version 2 has balance 70, created by 105, with no `xmax`. They're linked by a ctid chain. Transaction 100, whose snapshot predates 105's commit, sees version 1. Transaction 110, which started after the commit, sees version 2. Transaction 105 wrote version 2 and holds the row lock. VACUUM will reclaim version 1 once it's invisible to every snapshot.
 
 ```mermaid
 flowchart TD
@@ -29,63 +69,110 @@ flowchart TD
     VAC["VACUUM: v1 dead & invisible\nto all snapshots → reclaim"] -.-> V1
 ```
 
-## What Actually Happens
+## The types, from simple to deep
 
-**Two sessions race on `UPDATE accounts SET balance = balance - 30 WHERE id = 7`:**
+### The three isolation levels Postgres really has
 
-1. Txn 105 (session A) finds the current version (v1: balance=100, `xmin=90, xmax=∅`), **stamps `xmax=105`** on it, and inserts v2 (balance=70, `xmin=105`). Nothing is overwritten. A holds the **row lock** on id=7 (implicit — any UPDATE takes it) until commit/rollback.
-2. Meanwhile txn 100 (a long report started earlier) `SELECT`s id=7. Its snapshot says "txn 105 hadn't committed when I looked" → v1 is still visible to it → reads 100. **No blocking, no dirty read.** Visibility is computed per tuple: `xmin` committed-and-visible? `xmax` absent/uncommitted/invisible? Then you see it.
-3. Session B runs the same UPDATE → must lock the same row → **blocks** waiting on A (writers do block writers). A commits. Now the fork in the road:
-   - **Read Committed (default):** B re-fetches the *latest committed* version (v2, balance 70) and applies its update → 40. Sane here because the update is self-relative (`balance = balance - 30`, one atomic statement). But split it into `SELECT` then `UPDATE ... SET balance = 70-30` in app code and B computes from a stale read → **lost update** — the DB twin of your Python race.
-   - **Repeatable Read:** B's transaction-wide snapshot still shows v1; updating a row that changed under the snapshot raises `ERROR: could not serialize access due to concurrent update`. Your app must **retry the transaction** — RR converts silent anomalies into loud errors.
-4. **Serializable** goes further: it tracks read/write *predicate* dependencies (SSI) and aborts one transaction in any pattern that couldn't occur in some serial order — catching write-skew (two txns each read X, write Y based on it; classic: two doctors both go off-call because each saw "2 on call"). Costs: bookkeeping overhead + a retry rate. Every serializable app **must** have retry loops or it's just RR with extra steps.
-5. **Deadlock:** A locks row 1 then wants row 2; B locks row 2 then wants row 1. Both wait. After `deadlock_timeout` Postgres walks the waits-for graph, finds the cycle, and aborts one (`ERROR: deadlock detected`), logging both queries. Prevention is boring and works: touch rows in a canonical order (`ORDER BY id` in the locking select / sort your batch updates), keep transactions short, never wait on external I/O mid-transaction.
-6. **The bill arrives via VACUUM:** v1 is dead once no snapshot can see it. (Auto)vacuum reclaims dead tuples, maintains the visibility map (index-only scans, [session 10](postgres_internals_1_storage.md)), and — existentially — **freezes** old tuples so 32-bit transaction IDs never wrap around (wraparound = forced shutdown; it has taken down real companies). A long-running transaction pins the "oldest visible" horizon: nothing younger can be vacuumed, tables bloat, queries crawl. **Long-lived idle-in-transaction sessions are a cluster-wide hazard** — set `idle_in_transaction_session_timeout`.
+**Read Committed** is the default. Each statement gets a fresh snapshot. It's the lowest-surprise level, and its signature anomaly is the lost update in read-then-write application code.
 
-## The Opinionated Take
+**Repeatable Read** takes one snapshot for the whole transaction. If you try to update a row that changed since your snapshot, you get a serialization error and must retry.
 
-- **Stay on Read Committed + explicit locking where it matters.** For the few read-then-decide-then-write flows, use `SELECT ... FOR UPDATE` (or a single atomic `UPDATE ... WHERE` with a rows-affected check). It's the lowest-surprise setup, and it's what your team already half-assumes.
-- **Use Serializable when invariants span rows** (scheduling constraints, budget caps, uniqueness-ish rules across rows) *and* you're willing to build retries. When you'd be wrong: high-contention hot rows under SSI → abort storms; redesign the data (counters, queues) instead.
-- **`SELECT ... FOR UPDATE SKIP LOCKED` is the job-queue cheat code** — workers grab unclaimed rows without herding on the same lock. Postgres-as-queue is legitimate to ~1k jobs/s; past that, a real queue (`system-design/data/event_driven_kafka.md`).
-- **Treat `idle in transaction` as an incident, not a smell.** It blocks VACUUM globally. Alert on it (`pg_stat_activity`), timeout it.
-- Deadlock errors and serialization failures are **retryable by design** — wrap write transactions in a bounded retry with jitter. Teams that don't do this "fix" deadlocks by removing the locking that made them correct.
+**Serializable** is Repeatable Read plus tracking of read and write dependencies between transactions. It aborts one transaction whenever the pattern couldn't have happened in some serial, one-at-a-time order.
 
-## Interview Ammo
+Dirty reads, seeing another transaction's uncommitted data, don't exist in Postgres at any level. If you ask for Read Uncommitted, you get Read Committed in a trenchcoat.
 
-1. **"How does MVCC work in Postgres?"** — Tuple versions with xmin/xmax, snapshots filter visibility, readers never block writers, VACUUM reclaims. The senior add: name the *cost* (bloat, vacuum, wraparound) unprompted — MVCC is a trade, not magic.
-2. **"Explain isolation levels and what Postgres actually gives you."** — RC = statement snapshot (lost updates possible in read-then-write app code), RR = txn snapshot (serialization errors on conflict — retry), Serializable = SSI catching write-skew (retry rate). Postgres has no dirty reads at any level; "Read Uncommitted" is RC in a trenchcoat.
-3. **"Two requests decrement the same inventory row. What can go wrong, per level, and the fix?"** — Walk the race; fixes: atomic conditional UPDATE + rows-affected (best), `FOR UPDATE` (fine), optimistic `WHERE version = :v` (good for low contention). Bonus: `SKIP LOCKED` if it's really a work queue.
-4. **"What is write-skew?"** — Two txns read overlapping data, each writes based on what it read, both commit, combined result violates an invariant no serial order would allow. On-call doctors / overlapping bookings. RR misses it; Serializable catches it via predicate tracking.
-5. **"Why is a transaction that's been open for 6 hours dangerous even if it's only reading?"** — Its snapshot pins the vacuum horizon: dead tuples everywhere become unreclaimable → bloat, visibility-map decay, wraparound pressure. Also its locks (if any) age like milk.
+### Fixing the lost update
 
-## Practice Rep (60 min, pass/fail)
+There are three fixes, and they form the same hierarchy as in [threads, locks and queues](../fundamentals/concurrency/threads_locks_queues.md), one layer up. The best is an atomic conditional update: `UPDATE accounts SET balance = balance - 30 WHERE id = 7 AND balance >= 30`, then check how many rows were affected. Second is pessimistic locking with `SELECT ... FOR UPDATE`, which takes the row lock at read time so nobody else can change it before you write. Third is optimistic concurrency, `UPDATE ... WHERE version = :v`, which works well when contention is low; if zero rows changed, someone beat you and you retry.
 
-Same container as session 10. Open **two `psql` sessions side by side** and produce each phenomenon on demand:
+### Write skew and Serializable
 
-1. **MVCC visibility:** A: `BEGIN; UPDATE accounts SET balance=70 WHERE id=7;` (no commit). B: `SELECT` → must still see 100, without blocking. Commit A; B sees 70. Then show `SELECT xmin, xmax, ctid FROM accounts WHERE id=7` before/after to expose the version machinery.
-2. **Lost update:** at Read Committed, script the app-style `SELECT balance` → compute → `UPDATE ... SET balance = <computed>` interleaving across A and B so one decrement vanishes. Then fix it twice: `FOR UPDATE`, and atomic `UPDATE ... SET balance = balance - 30 WHERE balance >= 30` with rows-affected check.
-3. **Serialization failure:** repeat the race under `BEGIN ISOLATION LEVEL REPEATABLE READ` and capture the `could not serialize` error.
-4. **Deadlock:** A locks row 1 then row 2; B locks row 2 then row 1 (use `SELECT ... FOR UPDATE` with a sleep between). Capture `deadlock detected`, identify the victim, then demonstrate the ordering fix (both lock `ORDER BY id`) makes it impossible across 5 attempts.
+Write skew is when two transactions read overlapping data, each writes something different based on what it read, both commit, and the combined result breaks a rule that no serial order would allow. The classic example is two on-call doctors. The rule is that at least one must be on call. Each doctor's transaction reads "two doctors on call" and removes itself. Each wrote a different row, so there's no row conflict, and Repeatable Read lets both through. Now nobody is on call. Overlapping room bookings are the same shape.
 
-**Pass:** all four phenomena reproduced *and* fixed where applicable, with the exact error messages and xmin/xmax observations pasted into a `mvcc_lab.md` log; you can state in one sentence each why the fix works.
-**Fail:** any phenomenon you couldn't summon on demand — if you can't cause it, you don't control it.
+Serializable catches this using Serializable Snapshot Isolation, or SSI, which tracks read-write dependencies between concurrent transactions and aborts one when it spots a dangerous cycle. It costs bookkeeping overhead and a retry rate. **Every Serializable app must have retry loops**, or it's just Repeatable Read with extra steps.
 
-## Self-Check (5 questions, answers at bottom)
+### Deadlocks
+
+A deadlock is two transactions each waiting for a lock the other holds. A locks row 1 and then wants row 2. B locks row 2 and then wants row 1. Both wait forever, in theory. Postgres detects deadlocks rather than preventing them. After waiting `deadlock_timeout`, which defaults to one second, it walks the waits-for graph, finds the cycle, and aborts one victim with `ERROR: deadlock detected`, logging both queries. Prevention is boring and works: touch rows in a consistent order, for example `ORDER BY id` in the locking select or sorting your batch updates, keep transactions short, and never wait on external input or output, like an HTTP call or an LLM call, in the middle of a transaction.
+
+### What blocks what
+
+Plain reads never block behind writes, because the reader simply picks the older committed version. Writers block writers on the same row, until commit. And DDL like `ALTER TABLE` takes a heavy lock that blocks everything, reads included.
+
+### VACUUM, the horizon, and wraparound
+
+VACUUM can only remove a dead tuple once it's older than the oldest snapshot still running. That oldest snapshot is the horizon. A long-running transaction, even one that only reads, pins the horizon. Nothing younger than it can be vacuumed. Tables bloat, the visibility map decays, and wraparound pressure grows. **Long idle-in-transaction sessions are a cluster-wide hazard**, so set `idle_in_transaction_session_timeout`. An unconsumed replication slot can hold the horizon back in the same way.
+
+## Opinions worth having
+
+Stay on Read Committed, and add explicit locking where it matters. For the few read-then-decide-then-write flows, use `SELECT ... FOR UPDATE`, or a single atomic `UPDATE ... WHERE` with a rows-affected check. It's the lowest-surprise setup, and it's what your team already half-assumes.
+
+Use Serializable when invariants span rows, like scheduling constraints, budget caps, or uniqueness-style rules across rows, and only if you're willing to build retries. When you'd be wrong: high-contention hot rows under SSI lead to abort storms. Redesign the data, with counters or queues, instead.
+
+`SELECT ... FOR UPDATE SKIP LOCKED` is the job-queue cheat code. Workers grab unclaimed rows without all piling onto the same lock. Postgres as a queue is legitimate up to roughly a thousand jobs a second; past that, use a real queue, as in [event-driven Kafka](../system-design/data/event_driven_kafka.md).
+
+Treat `idle in transaction` as an incident, not a smell. It blocks VACUUM globally. Alert on it from `pg_stat_activity`, and time it out.
+
+Deadlock errors and serialization failures are retryable by design. Wrap write transactions in a bounded retry with jitter. Teams that don't do this end up "fixing" deadlocks by removing the very locking that made them correct.
+
+Imagine it's 2 a.m. and a table that should be 5 gigabytes is 60. Autovacuum logs say it's running. You check `pg_stat_activity` and find a session from an analytics notebook, idle in transaction since Friday afternoon. Kill it, and the next vacuum pass can finally reclaim the space.
+
+*Pause here: why would a transaction that only reads cause bloat?*
+
+Because its snapshot might still need to see old versions, so VACUUM isn't allowed to remove anything that snapshot could see. Reading is free for locks, but not for cleanup.
+
+## Interview questions
+
+**How does MVCC work in Postgres?**
+Each row has versions stamped with `xmin` and `xmax`. Snapshots filter which versions you can see. Readers never block writers, and VACUUM reclaims dead versions. The senior add: name the cost unprompted, which is bloat, vacuum work and wraparound. MVCC is a trade, not magic.
+
+**Explain isolation levels and what Postgres actually gives you.**
+Read Committed takes a snapshot per statement, so lost updates are possible in read-then-write app code. Repeatable Read takes a snapshot per transaction and raises serialization errors on conflict, so you retry. Serializable uses SSI to catch write skew, at the cost of a retry rate. Postgres has no dirty reads at any level; Read Uncommitted is Read Committed in a trenchcoat.
+
+**Two requests decrement the same inventory row. What can go wrong at each level, and what's the fix?**
+Walk through the race. The fixes are an atomic conditional update with a rows-affected check, which is best, `FOR UPDATE`, which is fine, or an optimistic `WHERE version = :v`, which is good for low contention. Bonus: if it's really a work queue, `SKIP LOCKED`.
+
+**What is write skew?**
+Two transactions read overlapping data, each writes based on what it read, both commit, and the combined result violates an invariant no serial order would allow. On-call doctors, overlapping bookings. Repeatable Read misses it; Serializable catches it through dependency tracking.
+
+**Why is a transaction that's been open for six hours dangerous even if it only reads?**
+Its snapshot pins the vacuum horizon. Dead tuples everywhere become unreclaimable, which means bloat, a decaying visibility map, and wraparound pressure. And any locks it holds age like milk.
+
+## Practice rep
+
+Sixty minutes, pass or fail. Use the same container as session 10. Open **two `psql` sessions side by side**, call them A and B, and produce each phenomenon on demand.
+
+1. **MVCC visibility.** In A, run `BEGIN; UPDATE accounts SET balance=70 WHERE id=7;` and don't commit. In B, run a `SELECT`; it must still see 100, without blocking. Commit A, and B now sees 70. Then run `SELECT xmin, xmax, ctid FROM accounts WHERE id=7` before and after, to expose the version machinery.
+2. **Lost update.** At Read Committed, script the app-style sequence, a `SELECT balance`, a computation, then `UPDATE ... SET balance = <computed>`, interleaved across A and B so that one decrement vanishes. Then fix it twice: once with `FOR UPDATE`, and once with an atomic `UPDATE ... SET balance = balance - 30 WHERE balance >= 30` plus a rows-affected check.
+3. **Serialization failure.** Repeat the race under `BEGIN ISOLATION LEVEL REPEATABLE READ` and capture the `could not serialize` error.
+4. **Deadlock.** A locks row 1 then row 2; B locks row 2 then row 1, using `SELECT ... FOR UPDATE` with a sleep in between. Capture `deadlock detected` and identify the victim. Then show that the ordering fix, where both lock with `ORDER BY id`, makes it impossible across five attempts.
+
+**Pass:** all four phenomena reproduced, and fixed where applicable, with the exact error messages and the `xmin` and `xmax` observations pasted into an `mvcc_lab.md` log. You can say in one sentence each why the fix works.
+
+**Fail:** any phenomenon you couldn't summon on demand. If you can't cause it, you don't control it.
+
+## Self-check
 
 1. Where does Postgres store the information that decides whether a row version is visible to your query?
-2. Why doesn't a plain `SELECT` ever block behind an `UPDATE`, and what *does* block?
+2. Why doesn't a plain `SELECT` ever block behind an `UPDATE`, and what does block?
 3. What's the difference between how Read Committed and Repeatable Read handle updating a row that changed since your snapshot?
 4. Give the write-skew example and say which isolation level is the first to stop it.
-5. Autovacuum is "keeping up" but a table is still ballooning with dead tuples. Name the two usual suspects.
+5. Autovacuum is "keeping up", but a table is still ballooning with dead tuples. Name the two usual suspects.
 
 ---
 
 <details><summary>Answers</summary>
 
-1. In the heap tuple header — `xmin` (creating txn) and `xmax` (deleting/updating txn), evaluated against your snapshot (+ commit status). Notably *not* in indexes, which is why heap visits and the visibility map exist.
-2. MVCC: the reader's snapshot just selects the older committed version — no lock needed. Blocking happens writer-vs-writer on the same row (row lock held until commit), and DDL (`ALTER TABLE`) vs everything.
-3. RC waits for the lock, then re-reads the *newest committed* version and proceeds (statement-level snapshot). RR keeps its transaction snapshot and instead raises a serialization error — correctness pushed to your retry logic.
-4. Two doctors each read "2 doctors on call," each removes themselves; both commit; 0 on call — no serial order allows it. Each txn's write wasn't read by the other, so RR passes it; **Serializable** (SSI) detects the dangerous read-write dependency cycle and aborts one.
-5. (a) A long-running or idle-in-transaction session pinning the xmin horizon — vacuum runs but can't remove tuples younger than the oldest snapshot; (b) autovacuum thresholds/cost limits too conservative for the table's churn (it's "running" but throttled/infrequent for that table) — tune per-table `autovacuum_vacuum_scale_factor`/cost settings. (Also acceptable: unconsumed replication slot holding the horizon.)
+1. In the heap tuple header: `xmin`, the creating transaction, and `xmax`, the deleting or updating transaction, evaluated against your snapshot plus commit status. Notably not in indexes, which is why heap visits and the visibility map exist.
+2. MVCC: the reader's snapshot simply selects the older committed version, so no lock is needed. Blocking happens writer against writer on the same row, with the row lock held until commit, and with DDL like `ALTER TABLE` against everything.
+3. Read Committed waits for the lock, then re-reads the newest committed version and proceeds, because its snapshot is per statement. Repeatable Read keeps its transaction snapshot and raises a serialization error instead, pushing correctness to your retry logic.
+4. Two doctors each read "two doctors on call", and each removes themselves. Both commit, and nobody is on call, which no serial order allows. Neither transaction's write touched a row the other wrote, so Repeatable Read passes it. **Serializable**, through SSI, detects the dangerous read-write dependency cycle and aborts one.
+5. First, a long-running or idle-in-transaction session pinning the horizon: vacuum runs, but can't remove tuples younger than the oldest snapshot. Second, autovacuum thresholds or cost limits that are too conservative for this table's churn, so it's "running" but throttled or infrequent for that table; tune the per-table `autovacuum_vacuum_scale_factor` and cost settings. Also acceptable: an unconsumed replication slot holding the horizon back.
 
 </details>
+
+## Related
+
+- Previous: [Postgres Internals 1: Storage and B-trees](postgres_internals_1_storage.md)
+- [Threads, locks and queues](../fundamentals/concurrency/threads_locks_queues.md)
+- [Event-driven Kafka](../system-design/data/event_driven_kafka.md)

@@ -2,15 +2,55 @@
 
 **Level 9 · The Wire · Session 8 · [INTERVIEW-CRITICAL]**
 
-## TL;DR
+## In plain words
 
-- The canonical senior question is "what happens when you call an API?" — the answer is a **pipeline you narrate**: DNS → TCP handshake → TLS handshake → HTTP bytes → kernel buffers → close. Each stage has a latency cost and a distinct failure signature.
-- **DNS first**: stub resolver → OS cache → recursive resolver → root/TLD/authoritative. Typically cached (~0–1 ms); cold can be 20–120 ms. In K8s, it's CoreDNS + `ndots:5` search-path amplification — a real production tax.
-- **TCP = 1 RTT** (SYN → SYN-ACK → ACK) before any data. **TLS 1.3 adds 1 more RTT** (1.2 added two). This is *why* connection reuse matters: a pooled connection skips all of it (`system-design/requests/connection_management.md`).
-- Data transfer is governed by **kernel buffers + flow control (receiver's window) + congestion control (network's window)**. Your `write()` returning ≠ delivered; it means "copied into the send buffer."
-- Failure signatures to memorize: **connection refused** = RST, port closed (service down). **Timeout on connect** = SYN dropped (firewall/security group/wrong IP). **Timeout mid-request** = upstream slow or death by half-open connection.
+When your code calls another service over HTTPS, it feels like one step. It is actually a short relay race. First your machine looks up the address for the name. Then it sets up a reliable connection with the other side. Then the two sides agree on a secret so nobody can read the traffic. Only after all that does your actual request travel, and the answer come back. Each leg of the race takes time and fails in its own recognisable way, and knowing the legs by heart is what lets you debug "the network is slow" instead of shrugging.
 
-## Mental Model
+## Why it matters: the problem
+
+Picture your FastAPI service running in a Kubernetes pod in Mumbai. For each user request it calls a payments API hosted in the United States East region. Your handler itself runs in five milliseconds, yet the endpoint takes over half a second. The dashboards say CPU is fine and the database is fine. Someone says "it's the network," and the conversation stops there.
+
+It shouldn't stop there. A brand-new HTTPS connection from Mumbai to the US East region costs a name lookup, one round trip to set up the connection, and one more round trip to set up encryption, before a single byte of your request leaves. A round trip on that route is about 190 milliseconds. So you can lose close to 400 milliseconds before the payments service even hears from you. If you reuse an already open connection, all of that disappears.
+
+This exact walkthrough is the canonical senior interview question, "what happens when you call an API?" It is also the runbook you use in production: name lookup, connection setup, encryption setup, request bytes, kernel buffers, and close. Each stage has a latency cost and a distinct failure signature. It shows up everywhere you make outbound calls: an LLM provider from a LangGraph agent, a webhook, a service-to-service hop inside your cluster.
+
+## How it works
+
+Let's follow one line of code, `await client.get("https://api.example.com/v1/users/42")`, from start to finish.
+
+**Stage 1 is the name lookup, the Domain Name System, or DNS.** Your machine has a small client called the stub resolver. It checks caches first: one inside your process, then the operating system's cache, such as systemd-resolved. If nothing is cached, it asks the recursive resolver listed in `/etc/resolv.conf`. Inside Kubernetes, that is CoreDNS. On a cold lookup, the recursive resolver walks the chain: the root servers, then the `.com` servers, then the server that is authoritative for example.com. It caches the answer for as long as the record's time-to-live allows. A cached lookup costs roughly zero to one millisecond. A cold one can take 20 to 120 milliseconds. You get back an IP address. If the name has both an IPv4 record and an IPv6 record, a technique called happy eyeballs may race the two and use whichever connects first.
+
+Kubernetes adds a real production tax here. Pods default to a setting called `ndots:5`. It means any name with fewer than five dots is first tried with the cluster's search suffixes attached. So `api.example.com` is first looked up as `api.example.com.default.svc.cluster.local.` and a few similar variants, all of which fail, before the real name is tried. That is up to four or five wasted lookups each time, and often double that because the IPv4 and IPv6 records are asked for separately. The fixes are to use fully qualified names with a trailing dot, or to tune `ndots` down.
+
+*Pause here: you call an external API from a pod and see an extra 100 milliseconds only on some requests. Which stage do you suspect first?*
+
+DNS. The intermittent pattern fits cache misses, and inside Kubernetes the search-suffix amplification multiplies every miss. We'll come back to this in the interview questions.
+
+**Stage 2 is the TCP handshake.** Your code calls `connect()`. The kernel picks a temporary local port, called an ephemeral port, and sends a SYN packet, which means "I'd like to talk." The combination of your IP, your port, the server's IP, and port 443 is called the 4-tuple, and that 4-tuple *is* the connection's identity. The server's kernel puts the half-open connection in its SYN queue, answers with SYN-ACK, which means "sure, I hear you," and when your ACK arrives, moves the connection to its accept queue. The details of those queues are in [fds_sockets_epoll.md](../os/fds_sockets_epoll.md). This costs one round trip, and nothing at the application level has happened yet. Mumbai to US East is about 190 milliseconds round trip, so the handshake alone can dwarf your handler time. That is the entire case for connection pooling and for deploying close to your callers.
+
+**Stage 3 is the encryption handshake, Transport Layer Security, or TLS, version 1.3.** Your client sends a ClientHello listing the ciphers it supports and the hostname it wants, a field called Server Name Indication, or SNI. SNI is how one load balancer can serve certificates for many different sites. It also means the hostname travels unencrypted, unless both sides support Encrypted Client Hello, or ECH. The server replies with ServerHello, its certificate and its key share. Both sides derive the session keys and send Finished. That is one round trip. Your client verifies the certificate chain up to a trusted root certificate authority and checks that the hostname matches. The details, plus mutual TLS, are in `system-design/security/infrastructure_security.md` section 2. There is also a 0-RTT resumption mode that sends data in the very first flight, but it can be replayed by an attacker, so treat it as a "know it, name it" feature. The older TLS 1.2 needed two round trips here instead of one.
+
+**Stage 4 is the request bytes.** httpx serialises the headers and body and calls `write()`. Here is the part most people miss: `write()` returns as soon as the bytes are copied into the kernel's send buffer. **Returning from write does not mean delivered.** It means "copied into the send buffer." The kernel then cuts the data into segments of about 1460 bytes each, a size called the Maximum Segment Size, or MSS. Two windows decide how fast those segments go out. The receiver's advertised window is **flow control**: don't drown the peer. The congestion window is **congestion control**: don't drown the network path. The congestion window starts small, a phase called slow start, grows with each acknowledgement, and collapses when packets are lost. Lost segments are retransmitted, triggered either by duplicate acknowledgements or by a timeout. TCP's reliability is retransmission plus ordering, and you pay for it in latency variance. One lost segment holds up everything behind it, which is called head-of-line blocking at the TCP layer. That is the hinge of the HTTP/2 versus HTTP/3 debate in `connection_management.md`.
+
+**Stage 5 is everything in between.** Between you and the server sit middleboxes. On your side there's network address translation, or NAT, along with its connection-tracking table, conntrack. NAT rewrites the 4-tuple and keeps a state entry for each connection. On their side there's a layer 4 or layer 7 load balancer, covered in `system-design/load balancer.md`. Every stateful box has an **idle timeout**, and this produces a classic production bug. A pooled connection sits idle for 350 seconds. The NAT forgot about it at 300 seconds. Your next request sends bytes into a black hole and hangs until the client timeout. The fix is TCP keepalives, or setting the pool's maximum idle time below the smallest middlebox timeout.
+
+**Stage 6 is the response.** The server writes. Bytes land in *your* receive buffer. epoll marks the socket's file descriptor as readable, and the event loop resumes your coroutine, which is covered in [asyncio_event_loop.md](../concurrency/asyncio_event_loop.md). httpx parses the status line and headers, then reads the body according to either `Content-Length` or chunked framing.
+
+**Stage 7 is reuse or close.** With HTTP keep-alive, the connection goes back to the pool, and the next request skips stages 1 to 3 entirely. That saves roughly two round trips plus the DNS lookup. When a connection really closes, each side sends a FIN and acknowledges the other's. Whoever closes first holds the connection in a state called TIME_WAIT for about 60 seconds on Linux. That is why a common argument says servers rather than clients should usually initiate the close, and why port exhaustion bites aggressive clients that open and close many connections to the same destination.
+
+*Pause here: write() returned success, but the other side never got the data. How is that possible?*
+
+Because write only copied the bytes into your kernel's send buffer. The peer or the network could have died before delivery. Or a middlebox silently forgot the idle connection, so your segments went nowhere until the retransmission timer gave up.
+
+## The mental model
+
+Think of sending a registered parcel to a business in another city.
+
+First you look up the business's street address in a directory. That's DNS, and if you looked it up yesterday you still have it on a sticky note, which is the cache. Then you phone them to say "I'm about to send you parcels, are you open?" and wait for them to say yes. That's the TCP handshake, and it costs one full phone round trip. Next you both agree on a lockbox combination so nobody at the sorting office can peek inside. That's TLS. Then you drop your parcel at your local post office counter. The moment the clerk takes it, you walk away, but it hasn't arrived anywhere. That's `write()` returning when the bytes hit the send buffer. The post office sends parcels at a pace the recipient's mailroom can handle, which is flow control, and at a pace the roads can handle, which is congestion control. Sorting offices along the way keep a log of open deliveries and throw out entries that go quiet for too long. Those are NAT and load balancer idle timeouts. When you're done, you can keep the phone line open for next time, which is keep-alive pooling, so the next parcel skips the directory, the phone call and the lockbox setup.
+
+The analogy breaks in two places. Real TCP sends many small segments and the receiver reassembles them in order, so one lost piece delays everything after it, whereas parcels arrive independently. And the "phone call" isn't a separate channel: the handshake messages travel the same roads as the data.
+
+The diagram below is a sequence diagram with five participants: your service running httpx, your kernel, the DNS resolver chain, the network path with NAT and load balancers, and the server at api.example.com on port 443. Reading top to bottom: your app resolves the name and gets back an IP with a 300-second time-to-live. Your app calls connect, and the kernel exchanges SYN, SYN-ACK and ACK with the server, costing one round trip. The app and server do the TLS 1.3 exchange, one more round trip. The app writes the request, which returns once it's copied into the send buffer, and the kernel sends segments paced by the congestion and receiver windows. The response bytes land in the receive buffer, epoll reports the socket readable, and read drains the buffer. Finally the connection goes back to the pool so that next time, stages 1 to 5 are skipped.
 
 ```mermaid
 sequenceDiagram
@@ -33,61 +73,88 @@ sequenceDiagram
     App->>Srv: 6. keep-alive: connection back to pool (skip 1–5 next time)
 ```
 
-## What Actually Happens
+## The types, from simple to deep
 
-`await client.get("https://api.example.com/v1/users/42")`, stage by stage:
+The "types" here are the failure signatures and the levers that control each stage. We'll go from the ones you can see with a single command to the ones that need a packet capture.
 
-1. **DNS.** The stub resolver checks caches (in-process, OS/systemd-resolved), then asks the configured recursive resolver (`/etc/resolv.conf` — in K8s that's CoreDNS). Cold path: recursive walks root → `.com` TLD → example.com's authoritative server, caches per TTL. K8s gotcha worth telling in interviews: default `ndots:5` means `api.example.com` first gets tried as `api.example.com.default.svc.cluster.local.` and friends — up to 4–5 wasted queries per lookup unless you use FQDNs (trailing dot) or tune `ndots`. You get back an IP; with both A and AAAA, happy-eyeballs may race v6/v4.
-2. **TCP handshake.** `connect()` sends SYN with your ephemeral source port (this 4-tuple `src_ip:src_port → dst_ip:443` *is* the connection's identity). Server's kernel: SYN queue → SYN-ACK → your ACK → accept queue ([fds_sockets_epoll.md](../os/fds_sockets_epoll.md)). One RTT; nothing app-level has happened. Mumbai→us-east-1 RTT ≈ 190 ms — the handshake alone can dwarf your handler time, which is the entire case for pooling and for regional deployment.
-3. **TLS 1.3.** ClientHello (supported ciphers, SNI = hostname — this is how one LB serves many certs, and it leaks the hostname unless ECH) → ServerHello + certificate + key share → both derive session keys → Finished. 1 RTT. Client verifies the cert chain up to a trusted root CA and checks the hostname (details + mTLS: `system-design/security/infrastructure_security.md` §2). 0-RTT resumption exists; replay-safety caveats make it a "know it, name it" feature.
-4. **Request bytes.** httpx serializes headers+body; `write()` copies into the kernel **send buffer** and returns. The kernel segments it (MSS ≈ 1460 B), and two windows govern pacing: the receiver's advertised window (**flow control** — don't drown the peer) and the congestion window (**congestion control** — don't drown the path; starts small via slow-start, grows per ACK, collapses on loss). Lost segments are retransmitted via dup-ACKs/timeouts — TCP's reliability is *retransmission + ordering*, paid in latency variance (this is HOL blocking at the TCP layer — the HTTP/2-vs-3 hinge in `connection_management.md`).
-5. **In between** sit middleboxes: your NAT/conntrack (rewrites the 4-tuple, keeps state), their L4/L7 load balancer (`system-design/load balancer.md`). Every stateful box has an **idle timeout** — the classic production bug: a pooled connection idle 350 s, NAT forgot it at 300 s, next request sends bytes into a black hole → hangs until client timeout. Fix: TCP keepalives / pool `max_idle` under the smallest middlebox timeout.
-6. **Response.** Server writes; bytes land in *your* recv buffer; epoll marks the FD readable; the event loop resumes your coroutine ([asyncio_event_loop.md](../concurrency/asyncio_event_loop.md)); httpx parses status line, headers, body per `Content-Length`/chunked framing.
-7. **Reuse or close.** HTTP keep-alive returns the connection to the pool — the next request skips stages 1–3 entirely (that's ~2 RTT + DNS saved). Actual close: FIN/ACK each way; whoever closes first holds TIME_WAIT ~60 s (why servers, not clients, should usually initiate close, and why port-exhaustion bites aggressive clients).
+**Connection refused.** This is the simplest and the friendliest failure. It means a reset packet, called an RST, came back. The host is reachable and the network path is fine, but nothing is listening on that port. In practice: the service is down, crashed, or you have the wrong port. It is quick, because the answer comes back in one round trip.
 
-## The Opinionated Take
+**Timeout on connect.** This means your SYN vanished and nothing came back at all. Something dropped it silently: a firewall, a cloud security group, a wrong IP address, or a dead host. This is a network or configuration problem, not an application problem, and it usually belongs to a different team than "connection refused" does.
 
-- **Memorize the RTT arithmetic, it prices every architecture decision:** new HTTPS connection = DNS + 1 RTT (TCP) + 1 RTT (TLS) ≈ 2×RTT+; pooled connection = 0 extra. Cross-region RTT ~150–250 ms; same-AZ ~0.5–2 ms. "Chatty service across regions" loses to "one batched call" by arithmetic, not opinion.
-- **Blame layers in order, with tools:** DNS (`dig`, resolution time) → connect (`nc -vz host 443`, tells refused-vs-timeout) → TLS (`openssl s_client -connect`) → HTTP (`curl -w` timing breakdown). Refused = service/port down; connect-timeout = firewall or routing; slow first-byte = the app, not the network. This triage script is an interview answer *and* a runbook.
-- **Set TCP keepalive / pool idle limits explicitly** on anything long-lived crossing a NAT or LB. The silent-idle-drop bug recurs in every company; pre-empting it in a design review is cheap senior credibility.
-- Where the model shifts: HTTP/3/QUIC folds transport+TLS into one handshake over UDP and kills TCP-level HOL — the *stages* survive, the round-trip count shrinks (details already in `connection_management.md`).
+**Timeout mid-request.** The connection was set up, but the response didn't arrive in time. Either the upstream is genuinely slow, or you are suffering "death by half-open connection": the idle-timeout black hole from stage 5, where a middlebox forgot your pooled connection and your bytes went nowhere.
 
-## Interview Ammo
+**Slow first byte.** If DNS, connect and TLS were all quick but the first byte of the response took ages, the slow part is the server's application, not the network.
 
-1. **"Walk me through what happens when your service calls an external API."** — The 7 stages above, in order, with the RTT count and one failure mode each. Differentiator: kernel buffers and the two windows — most candidates jump DNS→"HTTP happens."
-2. **"Connection refused vs connection timeout — what's the difference and what do each tell you?"** — Refused = RST came back: host reachable, port closed → service down/wrong port. Timeout = SYN vanished: firewall/SG drop, wrong IP, or dead host → network/config problem. Different pages, different teams.
-3. **"Why is the first request to a host slow and the rest fast?"** — Cold DNS + TCP + TLS ≈ 2 RTT + resolution; then keep-alive pooling amortizes it. Mention TLS resumption and preconnect as the optimizations.
-4. **"How does TCP decide how fast to send?"** — min(receiver window, congestion window); slow-start → congestion avoidance; loss shrinks cwnd. Consequence: throughput ∝ window/RTT — long fat pipes need big windows; short bursts never leave slow-start.
-5. **"Your K8s service shows 100–300 ms of unexplained latency on outbound calls, sometimes."** — DNS: cold CoreDNS lookups + `ndots` search amplification (or conntrack races). Evidence: resolution-time metrics, fix via FQDN/trailing dot, `ndots:1`, NodeLocal DNSCache. Extremely real, extremely senior.
+**The round-trip arithmetic.** This is the lever that prices every architecture decision. A new HTTPS connection costs the DNS lookup plus one round trip for TCP plus one round trip for TLS 1.3, so a bit over two round trips. A pooled connection costs zero extra. Cross-region round trips are about 150 to 250 milliseconds. Within the same availability zone they're about half a millisecond to two milliseconds. For a cold TLS 1.2 connection, count three round trips before the request data goes out. For QUIC, it's one combined round trip. With 0-RTT resumption, data rides in the very first flight.
 
-## Practice Rep (60 min, pass/fail)
+**Flow control and congestion control.** Now the deeper mechanics. The sender may only have as much unacknowledged data in flight as the smaller of two windows. The receive window, or rwnd, is advertised by the receiver and protects the *peer's* buffer. The congestion window, or cwnd, is the sender's own estimate and protects the *network path*. Throughput is roughly the window size divided by the round-trip time. Two consequences follow. Long, high-bandwidth, high-latency links, sometimes called long fat pipes, need big windows to fill them. And short bursts of traffic never leave slow start, so a small API call on a fresh connection never reaches full speed. After slow start, TCP moves into a gentler phase called congestion avoidance, and loss shrinks the window again.
 
-In a Linux container (`nicolaka/netshoot` has everything: `tcpdump`, `dig`, `curl`, `openssl`):
+**Middlebox state and port exhaustion.** Each stateful box keeps a table entry per 4-tuple. That table has a size limit and an idle timeout. Too many connections exhaust it. Long-idle connections get evicted from it silently. On the client side, if you open and close many short connections to one destination, each closed connection sits in TIME_WAIT for about 60 seconds, holding its ephemeral port, and you can run out of ports.
 
-1. `tcpdump -w /tmp/cap.pcap host example.com &` then `curl -v https://example.com` (force fresh: no pool). Stop the capture.
-2. Read it back (`tcpdump -r /tmp/cap.pcap -nn`) and **annotate every packet group** in a text file: DNS query/response, SYN/SYN-ACK/ACK, ClientHello/ServerHello, application data records, FIN sequence. Match each to the mermaid stage number.
-3. `curl -w '%{time_namelookup} %{time_connect} %{time_appconnect} %{time_starttransfer}\n' -o /dev/null -s https://example.com` twice (cold + warm-ish) — map each timing gap to a stage; check they agree with the pcap.
-4. Failure signatures: `curl` against a closed port on a reachable host (refused) and against a dropping firewall or unroutable IP like `10.255.255.1` (timeout). Save both error outputs.
+**DNS amplification inside Kubernetes.** As we saw, `ndots:5` makes each lookup of an external name try several cluster search suffixes first. Add cold CoreDNS caches, or races in the conntrack table for DNS traffic over UDP, and you get 100 to 300 milliseconds of unexplained latency on some outbound calls. The fixes are fully qualified names with a trailing dot, `ndots:1`, or NodeLocal DNSCache, which runs a caching resolver on each node.
 
-**Pass:** every packet group in the capture annotated with the correct stage; the four `curl -w` deltas correctly attributed (namelookup=DNS, connect−namelookup=TCP RTT, appconnect−connect=TLS, starttransfer−appconnect=server think time); refused-vs-timeout distinction written in one sentence each.
-**Fail:** any packet group you can't name, or timings attributed to the wrong stage.
+**Where the model shifts: HTTP/3 and QUIC.** QUIC folds the transport and TLS handshakes into one, running over UDP, and removes TCP-level head-of-line blocking because each stream is delivered independently. The *stages* still exist; the round-trip count shrinks. Details are in `connection_management.md`.
 
-## Self-Check (5 questions, answers at bottom)
+Imagine it's 2 a.m. and a chunk of calls to a partner API hang for exactly 30 seconds, your client timeout, then succeed on retry. Traffic overnight is light, so pooled connections sit idle for minutes. You check: the NAT gateway idle timeout is 300 seconds, and your pool keeps idle connections forever. Every hang is the first request on a connection that the NAT already forgot. Set the pool's maximum idle lifetime below 300 seconds, turn on TCP keepalive probes, and add a single retry for stale connections as the safety net.
 
-1. Count the round trips before the first byte of HTTP request data leaves your machine, for a cold HTTPS connection (TLS 1.3).
+## Opinions worth having
+
+**Memorise the round-trip arithmetic, because it prices every architecture decision.** A new HTTPS connection is DNS plus one round trip for TCP plus one for TLS, so a bit over two round trips. A pooled connection adds nothing. Cross-region is about 150 to 250 milliseconds per round trip, same zone is about half a millisecond to two. A chatty service calling across regions loses to one batched call by arithmetic, not by opinion.
+
+**Blame the layers in order, with tools.** Check DNS with `dig` and look at resolution time. Check connect with `nc -vz host 443`, which tells refused apart from timeout. Check TLS with `openssl s_client -connect`. Check HTTP with `curl -w` and its timing breakdown. Refused means the service or port is down. A connect timeout means a firewall or routing problem. A slow first byte means the app, not the network. This triage script is both an interview answer and a runbook.
+
+**Set TCP keepalive and pool idle limits explicitly** on anything long-lived that crosses a NAT or a load balancer. The silent idle-drop bug recurs at every company, and pre-empting it in a design review is cheap senior credibility.
+
+**Know where the model shifts.** HTTP/3 over QUIC folds transport and TLS into one handshake over UDP and kills TCP-level head-of-line blocking. The stages survive; the round-trip count shrinks. The details are already in `connection_management.md`.
+
+## Interview questions
+
+**"Walk me through what happens when your service calls an external API."**
+Walk the seven stages in order: DNS, the TCP handshake, the TLS handshake, the request bytes and kernel buffers, the middleboxes, the response, and reuse or close. Give the round-trip count and one failure mode for each. The differentiator is talking about the kernel buffers and the two windows. Most candidates jump straight from DNS to "and then HTTP happens."
+
+**"Connection refused versus connection timeout: what's the difference, and what does each tell you?"**
+Refused means a reset came back. The host is reachable, but the port is closed, so the service is down or you have the wrong port. Timeout means the SYN vanished: a firewall or security group dropped it, the IP is wrong, or the host is dead. That's a network or configuration problem. They lead to different pages and different teams.
+
+**"Why is the first request to a host slow and the rest fast?"**
+The first one pays for a cold DNS lookup, the TCP handshake and the TLS handshake, roughly two round trips plus resolution. After that, keep-alive pooling spreads that cost across every later request. Mention TLS session resumption and preconnecting as the optimisations.
+
+**"How does TCP decide how fast to send?"**
+It sends no more than the smaller of the receiver's window and the congestion window. The congestion window grows in slow start, then more gently in congestion avoidance, and shrinks on loss. The consequence is that throughput is proportional to window size divided by round-trip time. Long fat pipes need big windows, and short bursts never leave slow start.
+
+**"Your Kubernetes service shows 100 to 300 milliseconds of unexplained latency on outbound calls, but only sometimes."**
+Suspect DNS: cold CoreDNS lookups plus the `ndots` search-suffix amplification, or conntrack races. Gather evidence from DNS resolution-time metrics. Fix it with fully qualified names and a trailing dot, `ndots:1`, or NodeLocal DNSCache. This one is extremely real and extremely senior.
+
+## Practice rep
+
+Time box: 60 minutes, pass or fail. Work in a Linux container. The `nicolaka/netshoot` image has everything you need: `tcpdump`, `dig`, `curl` and `openssl`.
+
+1. Start a capture with `tcpdump -w /tmp/cap.pcap host example.com &`, then run `curl -v https://example.com`, forcing a fresh connection with no pool. Stop the capture.
+2. Read it back with `tcpdump -r /tmp/cap.pcap -nn` and **annotate every packet group** in a text file: the DNS query and response, the SYN, SYN-ACK and ACK, the ClientHello and ServerHello, the application data records, and the FIN sequence. Match each to the stage number in the mermaid diagram.
+3. Run `curl -w '%{time_namelookup} %{time_connect} %{time_appconnect} %{time_starttransfer}\n' -o /dev/null -s https://example.com` twice, once cold and once warm-ish. Map each timing gap to a stage and check that they agree with the packet capture.
+4. Reproduce the failure signatures. Run `curl` against a closed port on a reachable host, which gives refused, and against a dropping firewall or an unroutable IP such as `10.255.255.1`, which gives a timeout. Save both error outputs.
+
+**Pass:** every packet group in the capture is annotated with the correct stage. The four `curl -w` deltas are correctly attributed: namelookup is DNS, connect minus namelookup is the TCP round trip, appconnect minus connect is TLS, and starttransfer minus appconnect is server think time. And you've written the refused-versus-timeout distinction in one sentence each.
+
+**Fail:** any packet group you can't name, or any timing attributed to the wrong stage.
+
+## Self-check
+
+Five questions, answers at the bottom.
+
+1. Count the round trips before the first byte of HTTP request data leaves your machine, for a cold HTTPS connection with TLS 1.3.
 2. What uniquely identifies a TCP connection, and why does NAT care?
-3. `write()` returned successfully but the client never received the data. Name two legitimate ways.
-4. What are the *two* windows limiting TCP send rate, and whom does each protect?
-5. Requests through your connection pool occasionally hang for exactly your client-timeout after ~5 min of idle. Diagnosis and fix?
+3. `write()` returned successfully but the client never received the data. Name two legitimate ways this happens.
+4. What are the *two* windows limiting the TCP send rate, and whom does each protect?
+5. Requests through your connection pool occasionally hang for exactly your client timeout after about five minutes of idle. What's the diagnosis and the fix?
 
 ---
 
 <details><summary>Answers</summary>
 
-1. ~2 (+DNS if cold): 1 RTT TCP handshake + 1 RTT TLS 1.3. (TLS 1.2: 3 total; QUIC: 1 combined; resumed 0-RTT: data in the first flight.)
-2. The 4-tuple (src IP, src port, dst IP, dst port). NAT rewrites the source pair and must keep a state entry per connection to route replies — which is why NAT/conntrack table timeouts and exhaustion break long-lived or numerous connections.
-3. (a) `write` only copies to the kernel send buffer — the peer/network can die before delivery; (b) a stateful middlebox (NAT/LB) silently expired the idle connection, so segments went nowhere until retransmission timeout. (Also valid: receiver crashed before app-level read.)
-4. Receiver's advertised window (flow control — protects the *peer's* buffer) and congestion window (congestion control — protects the *network path*). Effective rate ~ min(rwnd, cwnd)/RTT.
-5. A middlebox idle timeout (NAT/LB ~300 s) is dropping pooled connections without RST; first reuse sends into a black hole and waits for the client timeout. Fix: pool idle-lifetime below the middlebox timeout, and/or enable TCP keepalive probes; retry-once-on-stale-connection as the safety net.
+1. About two, plus DNS if it's cold: one round trip for the TCP handshake and one for TLS 1.3. For comparison, TLS 1.2 needs three in total, QUIC needs one combined, and resumed 0-RTT sends data in the first flight.
+2. The 4-tuple: source IP, source port, destination IP, destination port. NAT rewrites the source pair and must keep a state entry per connection to route the replies back. That's why NAT and conntrack table timeouts and exhaustion break long-lived or very numerous connections.
+3. First, `write` only copies into the kernel send buffer, so the peer or the network can die before delivery. Second, a stateful middlebox such as a NAT or load balancer silently expired the idle connection, so segments went nowhere until the retransmission timeout. Also valid: the receiver crashed before its application read the data.
+4. The receiver's advertised window, which is flow control and protects the *peer's* buffer, and the congestion window, which is congestion control and protects the *network path*. The effective rate is roughly the smaller of the two, divided by the round-trip time.
+5. A middlebox idle timeout, typically a NAT or load balancer at around 300 seconds, is dropping pooled connections without sending a reset. The first reuse sends into a black hole and waits for the client timeout. Fix it by setting the pool's idle lifetime below the middlebox timeout, enabling TCP keepalive probes, or both, with a retry-once-on-stale-connection as the safety net.
 
 </details>

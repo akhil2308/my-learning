@@ -1,16 +1,50 @@
-# Postgres Internals 1: Storage & B-trees — the planner doesn't ignore your index out of spite; your index doesn't help
+# Postgres Internals 1: Storage and B-trees
 
 **Level 10 · The Vault · Session 10 · [INTERVIEW-CRITICAL]**
 
-## TL;DR
+*The planner doesn't ignore your index out of spite. Your index just doesn't help.*
 
-- A table (**heap**) is a bag of **8 KB pages**; rows (tuples) live wherever they fit, identified by `ctid = (page, slot)`. There is no ordering — `ORDER BY` without an index is always a sort.
-- A **B-tree index** is a separate structure mapping key → ctid. Every index read that needs other columns then visits the heap page ("heap fetch") — index trips are only free when the index alone answers the query (**index-only scan**, and only for pages known all-visible).
-- The planner picks among seq scan / index scan / bitmap scan **by estimated cost from statistics**, not by "index exists." When it estimates it will touch a large fraction of the table, seq scan genuinely is faster.
-- The five classic "index doesn't help" cases: low selectivity, function/cast on the column, leading-wildcard `LIKE`, type mismatch, and wrong column order in a composite index (**leftmost-prefix rule**).
-- Every `UPDATE` writes a whole new row version, and **every index on the table may need a new entry** (unless HOT applies) — indexes are a write tax, not free reads.
+## In plain words
 
-## Mental Model
+A Postgres table is a pile of fixed-size pages on disk, and rows sit wherever there happened to be room. There's no order to them. An index is a separate, sorted structure that says "the row with this key lives at that spot." Using an index is a two-step trip: look up the address in the index, then go fetch the row. Postgres decides whether that trip is worth it by estimating how many rows you'll get back. When the answer is "most of the table", just reading the whole table front to back is genuinely faster, and that's what it does.
+
+## Why it matters: the problem
+
+You add an index on `users.active` to speed up an admin API endpoint. You deploy, run the query, and `EXPLAIN` says Seq Scan. Postgres ignored your index. The instinct is to think Postgres is broken, or to force it with `enable_seqscan = off`. The truth is that 90 percent of users are active, so the index would have made the query slower.
+
+The flip side bites too. A FastAPI endpoint that filters on `lower(email)` doesn't use your index on `email`. A composite index on `(created_at, tenant_id)` doesn't help a multi-tenant query that filters by tenant. And an `UPDATE users SET last_seen = now()` on every request quietly writes new entries into every index on the table. **Indexes are a write tax, not free reads**, and the planner chooses by estimated cost, not by whether an index exists. Every one of these situations comes up in real backend work and in senior interviews.
+
+## How it works
+
+Let's follow one query from start to finish: `SELECT * FROM users WHERE email = 'bob@x.com'`, with an index called `idx_users_email`.
+
+First, the heap. The table itself is called the heap, and it's a bag of 8-kilobyte pages. Each row, which Postgres calls a tuple, is identified by its ctid, a pair of numbers meaning page and slot. Bob might be at ctid (1, 3): page 1, slot 3. Because rows go wherever they fit, an `ORDER BY` without a matching index is always an explicit sort.
+
+**Step one, the planner looks at statistics.** Postgres keeps per-column statistics in `pg_stats`: the number of distinct values, histograms, and lists of the most common values. `ANALYZE` refreshes them. For `email`, the statistics say it's unique, so the query should return about one row. An index scan wins by miles.
+
+**Step two, the B-tree descent.** A B-tree index is a separate structure that maps each key to a ctid. Postgres starts at the root page, compares keys, steps down to an internal page, and then to a leaf. For millions of rows the tree is only three or four pages deep, because each 8-kilobyte page holds hundreds of keys. The upper levels are hot and stay in `shared_buffers`, Postgres's own page cache, so a lookup is typically three or four cached page reads plus one heap page. That's why point lookups take well under a millisecond and stay that way as the table grows. In big-O terms it's logarithmic, with a huge branching factor.
+
+**Step three, the heap fetch.** The leaf entry holds bob's ctid, (1, 3). Postgres fetches heap page 1, slot 3, and checks that this row version is visible to your transaction. Visibility lives in the heap tuple's header, not in the index. That's a preview of the next session on [MVCC](postgres_internals_2_mvcc.md). Then it returns the row.
+
+*Pause here: what changes if the query is `WHERE active = true`, and 90 percent of rows match?*
+
+Now an index scan would mean, for each matching entry, a leaf walk plus a random heap page fetch, with most pages fetched many times in random order. A sequential scan reads every page exactly once, in order, with the operating system's readahead helping. So the planner picks the sequential scan, and it's right. **Selectivity, not existence, decides.** Selectivity just means the fraction of rows a filter keeps.
+
+There's a middle ground too. For moderately selective filters, say 2 to 10 percent of rows, Postgres uses a bitmap scan. It scans the index, collects all the matching ctids into a bitmap ordered by page, and then visits each heap page once, in roughly sequential order. You'll learn to recognize all three shapes, sequential, index and bitmap, in [EXPLAIN output](postgres_internals_3_explain.md).
+
+## The mental model
+
+Think of a big public library where the books are shelved in no particular order, wherever there was space when they arrived. The heap is the shelves. Each shelf is a page, and each book's exact position, "shelf 1, slot 3", is its ctid.
+
+The index is the card catalogue at the front desk. It's sorted alphabetically, and each card tells you a book's shelf and slot. The catalogue is arranged as a tree of drawers: a top drawer tells you which cabinet to open, the cabinet tells you which drawer, and the drawer holds the cards. That's the root, internal and leaf pages.
+
+If you want one specific book, the catalogue is perfect: a few drawers, one walk to a shelf. If you want "every book with a blue cover" and 90 percent of the books are blue, the catalogue is useless. You'd walk back and forth across the library thousands of times. Much better to start at one end and walk every aisle once. That's the sequential scan.
+
+The bitmap scan is when you first write down every shelf number from the catalogue, sort the list, and then walk the aisles in order, visiting each shelf once.
+
+Where the analogy breaks: the "is this book still in circulation?" stamp is on the book, not on the card, which is why Postgres usually has to visit the shelf even when the card would answer your question. And unlike a library, Postgres doesn't throw away old editions straight away; it leaves them on the shelf for a cleaner called VACUUM.
+
+The diagram shows a `users` heap with three unordered pages, and a B-tree index on email with a root, internal pages and leaves. The leaves are linked to each other, which is what makes ordered range scans possible. A query for bob's email descends from the root to a leaf, then follows ctid (1, 3) to page 1. A second query, for `active = true` matching 90 percent of the table, skips the index entirely, because the planner decided it's cheaper to read every page once.
 
 ```mermaid
 flowchart LR
@@ -29,37 +63,68 @@ flowchart LR
     Q2["WHERE active = true\n(90% of table)"] -. "planner: cheaper to\nread every page once" .-> heap
 ```
 
-## What Actually Happens
+## The types, from simple to deep
 
-**`SELECT * FROM users WHERE email = 'bob@x.com'` with `idx_users_email`:**
+### The three scan shapes
 
-1. Planner consults **statistics** (`pg_stats`: n_distinct, histograms, most-common values — refreshed by `ANALYZE`): email is unique → ~1 row → index scan wins by miles.
-2. **B-tree descent:** root page → internal page → leaf, comparing keys. Depth for millions of rows: 3–4 pages. Each page is 8 KB; hot upper levels live in `shared_buffers`, so a lookup is typically 3–4 *cached* page reads + 1 heap page. This is why point lookups are ~sub-millisecond and *stay* that way as the table grows — O(log n) with a huge branching factor (~hundreds of keys per page).
-3. Leaf entry holds the **ctid** → fetch heap page 1, slot 3 → check the tuple is visible to your snapshot (visibility lives in the *heap tuple header*, not the index — MVCC preview, [postgres_internals_2_mvcc.md](postgres_internals_2_mvcc.md)) → return the row.
-4. **Now `WHERE active = true`** (90% of rows): index scan would mean, per matching entry, a leaf walk + a *random* heap page fetch — most pages fetched many times in random order. Seq scan reads every page exactly once, sequentially, with readahead. Planner picks seq scan and it's *right*. Selectivity, not existence, decides.
-5. **The middle ground:** moderately selective predicates (say 2–10%) get a **bitmap scan** — scan the index, collect ctids into a page-ordered bitmap, then visit each heap page once, sequentially-ish. Recognize all three shapes in `EXPLAIN` output (deep dive: [postgres_internals_3_explain.md](postgres_internals_3_explain.md)).
-6. **Composite index `(tenant_id, created_at)`:** B-tree entries sort by tenant_id, then created_at within it. `WHERE tenant_id = 7 AND created_at > X` → one contiguous leaf range: perfect. `WHERE created_at > X` alone → the created_at values are scattered across all tenants → index useless (**leftmost-prefix rule**). Order composite columns: equality filters first, then the range.
-7. **Why `WHERE lower(email) = ...` skips your index:** the index stores `email`'s values; the planner can't use it for an expression on the column — unless you build the matching **expression index** (`ON users (lower(email))`). Same disease: `WHERE phone = 12345` against a `text` column (implicit cast), `LIKE '%@gmail.com'` (no left anchor to descend by).
-8. **The write side:** `UPDATE users SET last_seen = now()` rewrites the full tuple (new version, new ctid). Normally every index gets a new entry pointing at it. If the changed column isn't indexed *and* the new version fits on the same page, Postgres does a **HOT update** — heap-only, indexes untouched. This is the argument for `fillfactor < 100` on hot-update tables and for not indexing frequently-updated columns casually.
+A **sequential scan** reads every page in order. Reach for it, or rather let the planner reach for it, when a large fraction of the table matches. An **index scan** walks the B-tree and fetches each matching row from the heap. It wins when very few rows match, roughly under 1 percent. A **bitmap scan** sits in between, at roughly 1 to 10 percent: it gathers ctids first, sorts them by page, and visits each heap page once. These thresholds are approximate; the planner computes them from costs, not fixed rules.
 
-## The Opinionated Take
+### Index-only scans
 
-- **Index for the query, not the column.** Design indexes from your `WHERE`/`JOIN`/`ORDER BY` shapes: equality columns first, one range column last, `INCLUDE` covering columns if you want index-only scans. An index per column "just in case" is a write tax with no reader.
-- **Default to B-tree; know when you're wrong:** GIN for jsonb/array/full-text containment, BRIN for huge append-only tables queried by time ranges (tiny, brilliant, underused), partial indexes (`WHERE status = 'pending'`) for skewed hot subsets — often the single highest-leverage Postgres trick.
-- **Deleted rows don't shrink anything.** DELETE/UPDATE leave dead tuples; VACUUM reclaims space *within* pages and updates the visibility map (which index-only scans depend on). A table that's 80% dead tuples does seq scans 5× slower than it should — bloat is a storage-layer performance bug (ops side: session 13).
-- Where this doc's advice breaks: analytics scans over wide tables — that's columnar territory (`system-design/data/search_and_analytics.md`), not more B-trees.
+An index-only scan is when the index alone can answer the query, so Postgres skips the heap entirely. Two things must be true. The index has to contain every column the query needs. And the heap pages involved must be marked all-visible in the visibility map, a small side structure that VACUUM maintains, which says "every row on this page is visible to everyone." If a page isn't marked, Postgres still has to visit the heap to check visibility row by row. That's why a freshly bulk-loaded table needs a VACUUM before index-only scans shine. You can make an index cover extra columns with `INCLUDE`.
 
-## Interview Ammo
+### Composite indexes and the leftmost-prefix rule
 
-1. **"Why would Postgres ignore an index?"** — Lead with "the planner costs it against seq scan using statistics": low selectivity, expression/cast on the column, leading wildcard, leftmost-prefix violation, stale stats. Naming *stale `ANALYZE`* is the senior flourish.
-2. **"How does a B-tree index actually find a row?"** — Root→internal→leaf descent (3–4 pages for millions of rows), leaf holds ctid, heap fetch for the tuple + visibility. Mention sibling-linked leaves enabling ordered range scans and `ORDER BY ... LIMIT` for free.
-3. **"Index scan vs bitmap scan vs seq scan — when does each win?"** — By selectivity: ~<1% index, ~1–10% bitmap (page-ordered heap visits), large fractions seq (one sequential pass beats scattered random I/O).
-4. **"How would you index `(tenant_id, status, created_at)` queries?"** — Equality columns first, range last: `(tenant_id, status, created_at)`; partial index if one status dominates the query load; `INCLUDE` payload columns for index-only scans. Explain leftmost-prefix while you're there.
-5. **"Why do more indexes slow down writes, and what's HOT?"** — Every row version needs entries in every index; HOT updates skip index maintenance when no indexed column changed and the version stays on-page — which is why you leave headroom (fillfactor) and don't index churn columns.
+Take an index on `(tenant_id, created_at)`. The B-tree sorts entries by `tenant_id`, and then by `created_at` within each tenant. A query with `WHERE tenant_id = 7 AND created_at > X` finds one contiguous range of leaves and walks it. Perfect. But `WHERE created_at > X` on its own is a problem, because those `created_at` values are scattered across every tenant's section of the index. The index is useless for it. This is the **leftmost-prefix rule**: an index helps only for filters on a leading prefix of its columns. The practical recipe is to put equality filters first, then the one range column last.
 
-## Practice Rep (60 min, pass/fail)
+### The five classic "index doesn't help" cases
 
-`docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=x postgres:16`, then seed:
+There are five classic ways an index exists and still doesn't help. Low selectivity is the first, which we've covered. The second is a function or cast on the column. The index stores the values of `email`, so the planner can't use it for `WHERE lower(email) = ...`, unless you build a matching expression index, `ON users (lower(email))`. The third is a type mismatch, which is the same disease: `WHERE phone = 12345` against a text column forces an implicit cast. The fourth is a leading wildcard, like `LIKE '%@gmail.com'`, which has no fixed left edge to descend by. The fifth is wrong column order in a composite index, which is the leftmost-prefix rule. And a bonus sixth, the senior flourish: stale statistics, because nobody ran `ANALYZE` after a big data change.
+
+### The write side, and HOT updates
+
+`UPDATE users SET last_seen = now()` doesn't change the row in place. It writes a whole new version of the tuple, with a new ctid. Normally, every index on the table then gets a new entry pointing at that new version. There's one escape hatch, called a HOT update, short for Heap-Only Tuple. If none of the changed columns is indexed, and the new version fits on the same page, Postgres links the new version from the old one inside the page and leaves every index untouched. That's the argument for setting `fillfactor` below 100 on tables with lots of updates, which leaves free space on each page, and for not casually indexing columns that change often. (Since Postgres 16, changing a column that only has a BRIN index no longer blocks HOT either.)
+
+### Beyond B-trees
+
+B-tree is the right default, but know when you're wrong. GIN indexes are for containment queries on jsonb, arrays and full-text search. BRIN, short for Block Range Index, is for huge append-only tables queried by time range; it stores only a summary per block range, so it's tiny, brilliant and underused. Partial indexes, like one built `WHERE status = 'pending'`, index only a skewed hot subset, and they're often the single highest-leverage Postgres trick.
+
+### Dead rows and bloat
+
+Deleted rows don't shrink anything. `DELETE` and `UPDATE` leave dead tuples behind. VACUUM reclaims space within pages and updates the visibility map that index-only scans depend on. A table that's 80 percent dead tuples does sequential scans about five times slower than it should, because it's reading five times the pages. **Bloat is a storage-layer performance bug.** The operational side of this is in session 13.
+
+## Opinions worth having
+
+Index for the query, not the column. Design indexes from the shapes of your `WHERE`, `JOIN` and `ORDER BY` clauses: equality columns first, one range column last, and `INCLUDE` covering columns if you want index-only scans. An index on every column "just in case" is a write tax with no reader.
+
+Default to B-tree, and know the exceptions: GIN for jsonb, arrays and full text, BRIN for big time-ordered append-only tables, and partial indexes for skewed hot subsets.
+
+Where this advice breaks: analytics scans over wide tables. That's columnar territory, covered in [search and analytics](../system-design/data/search_and_analytics.md), not a job for more B-trees.
+
+Imagine it's 2 a.m. and a dashboard query that used to take 20 milliseconds now takes 4 seconds. Nobody deployed. A big import ran yesterday and autovacuum hasn't analyzed the table yet, so the statistics still describe yesterday's data, and the planner is choosing a plan for a table that no longer exists. Run `ANALYZE` on the table before you touch the query.
+
+## Interview questions
+
+**Why would Postgres ignore an index?**
+Lead with the mechanism: the planner costs the index path against a sequential scan using statistics. Then list the reasons: low selectivity, an expression or cast on the column, a leading wildcard, a leftmost-prefix violation, and stale statistics. Naming stale `ANALYZE` is the senior flourish.
+
+**How does a B-tree index actually find a row?**
+It descends from the root through internal pages to a leaf, which takes three or four pages for millions of rows. The leaf holds a ctid, and Postgres fetches the heap page for the tuple and checks its visibility there. Mention that leaves are linked to their siblings, which gives ordered range scans, and `ORDER BY ... LIMIT`, essentially for free.
+
+**Index scan versus bitmap scan versus sequential scan: when does each win?**
+It's about selectivity. Roughly under 1 percent of rows, an index scan. Roughly 1 to 10 percent, a bitmap scan, which visits heap pages in page order. A large fraction, a sequential scan, because one sequential pass beats scattered random reads.
+
+**How would you index queries on tenant_id, status and created_at?**
+Equality columns first, the range column last: `(tenant_id, status, created_at)`. Add a partial index if one status dominates the query load, and `INCLUDE` the payload columns if you want index-only scans. Explain the leftmost-prefix rule while you're there.
+
+**Why do more indexes slow down writes, and what's HOT?**
+Every new row version needs an entry in every index. A HOT update skips index maintenance when no indexed column changed and the new version stays on the same page. That's why you leave headroom with fillfactor and don't index columns that churn.
+
+## Practice rep
+
+Sixty minutes, pass or fail. Start Postgres with `docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=x postgres:16`, then seed it.
+
+The script below creates an `events` table, fills it with two million random rows spread over 100 thousand users, three event types and 90 days, then adds indexes on `user_id` and `type` and refreshes statistics.
 
 ```sql
 CREATE TABLE events (id bigserial PRIMARY KEY, user_id int, type text, body text, created_at timestamptz);
@@ -72,33 +137,42 @@ CREATE INDEX idx_events_type ON events(type);
 ANALYZE events;
 ```
 
-Predict the plan shape (seq / index / bitmap / index-only) **before** running `EXPLAIN (ANALYZE, BUFFERS)` on:
+The `generate_series` call produces the two million rows. The type expression picks from the three-element array; because `(random()*2)::int` rounds rather than truncates, it yields 0, 1 or 2 with odds of a quarter, a half and a quarter, so "view" ends up as about half the rows and "click" and "purchase" about a quarter each. The final `ANALYZE` makes sure the planner has fresh statistics.
+
+Predict the plan shape, meaning sequential, index, bitmap or index-only, **before** you run `EXPLAIN (ANALYZE, BUFFERS)` on each of these:
 
 1. `WHERE user_id = 42`
-2. `WHERE type = 'view'` (≈ a third of rows)
-3. `WHERE created_at > now() - interval '1 day'` (no index exists — then create one, re-check)
-4. `SELECT user_id FROM events WHERE user_id BETWEEN 100 AND 200` (why is/isn't it index-only? try after `VACUUM events`)
-5. `WHERE user_id::text = '42'` (the cast trap)
+2. `WHERE type = 'view'`, which matches about half the rows.
+3. `WHERE created_at > now() - interval '1 day'`. No index exists for this yet; then create one and check again.
+4. `SELECT user_id FROM events WHERE user_id BETWEEN 100 AND 200`. Why is it, or isn't it, index-only? Try again after `VACUUM events`.
+5. `WHERE user_id::text = '42'`, which is the cast trap.
 
-**Pass:** ≥4/5 plan shapes predicted correctly; for each miss, one written sentence naming the mechanism (selectivity/visibility map/cast); and you fix #5 to use the index without changing the index (rewrite the predicate).
-**Fail:** predictions written after running, or the #5 fix eludes you.
+**Pass:** at least four of the five plan shapes predicted correctly. For each miss, one written sentence naming the mechanism, such as selectivity, the visibility map or the cast. And you fix number 5 to use the index without changing the index, by rewriting the predicate.
 
-## Self-Check (5 questions, answers at bottom)
+**Fail:** predictions written after running, or the fix for number 5 eludes you.
+
+## Self-check
 
 1. What is a ctid, and why does almost every index lookup end in a heap visit anyway?
-2. Why is `WHERE status = 'active'` (95% of rows) *correctly* served by a seq scan?
-3. Index on `(created_at, tenant_id)`, query filters `tenant_id = 7` with a `created_at` range. Good index? Why/why not?
+2. Why is `WHERE status = 'active'`, matching 95 percent of rows, correctly served by a sequential scan?
+3. There's an index on `(created_at, tenant_id)`, and the query filters `tenant_id = 7` with a `created_at` range. Is it a good index? Why or why not?
 4. What has to be true for an index-only scan to actually skip the heap?
-5. A wide table gets `UPDATE ... SET view_count = view_count + 1` at 1k/s. Name two storage-layer consequences and one mitigation.
+5. A wide table gets `UPDATE ... SET view_count = view_count + 1` at a thousand per second. Name two storage-layer consequences and one mitigation.
 
 ---
 
 <details><summary>Answers</summary>
 
-1. The physical address (page, slot) of a tuple version in the heap. Indexes store key→ctid only — the row's other columns *and its MVCC visibility information* live in the heap tuple, so you go there unless the index covers the columns and the page is all-visible.
-2. Cost: index would do a random heap-page fetch per matching row (most pages hit repeatedly, out of order); one sequential pass reads each page once with readahead. Above a modest selectivity threshold, sequential wins arithmetically.
-3. Bad for that query: entries are ordered by created_at first, so tenant 7's rows are scattered across the whole index — no contiguous range to walk. Flip it: equality column first `(tenant_id, created_at)`.
-4. The index contains every column the query needs, *and* the heap pages involved are marked all-visible in the visibility map (otherwise per-row heap visibility checks are still required) — which is why a fresh bulk-loaded table needs a VACUUM before index-only scans shine.
-5. Consequences: a new row version per increment (dead-tuple bloat, VACUUM pressure) and index-entry churn on every index unless HOT applies; also WAL volume. Mitigations: lower fillfactor to keep HOT viable / don't index the counter / batch increments, or move the counter to Redis and flush periodically.
+1. The physical address, page and slot, of a tuple version in the heap. Indexes store only key to ctid; the row's other columns and its MVCC visibility information live in the heap tuple. So you go there, unless the index covers the columns and the page is all-visible.
+2. Cost. An index would do a random heap-page fetch per matching row, with most pages hit repeatedly and out of order. One sequential pass reads each page once, with readahead. Above a modest selectivity threshold, sequential wins arithmetically.
+3. Bad for that query. Entries are ordered by `created_at` first, so tenant 7's rows are scattered across the whole index, with no contiguous range to walk. Flip it, equality column first: `(tenant_id, created_at)`.
+4. The index contains every column the query needs, and the heap pages involved are marked all-visible in the visibility map; otherwise per-row heap visibility checks are still required. That's why a fresh bulk-loaded table needs a VACUUM before index-only scans shine.
+5. Consequences: a new row version per increment, which means dead-tuple bloat and VACUUM pressure, and index-entry churn on every index unless HOT applies; plus extra WAL volume. Mitigations: lower the fillfactor to keep HOT viable, don't index the counter, batch the increments, or move the counter to Redis and flush it periodically.
 
 </details>
+
+## Related
+
+- Next: [Postgres Internals 2: MVCC and Locking](postgres_internals_2_mvcc.md)
+- [Postgres Internals 3: Reading EXPLAIN ANALYZE](postgres_internals_3_explain.md)
+- [Search and analytics](../system-design/data/search_and_analytics.md)

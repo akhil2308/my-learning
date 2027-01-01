@@ -1,12 +1,28 @@
 # Observability for LLM Applications
 
-**Overview:** Classic observability (`../../system-design/productionizing.md` §2) tells you a request was slow or 500'd. LLM apps add a failure class it can't see: **the request succeeded and the output was wrong** — subtly, non-deterministically, sometimes only in aggregate. LLM observability = standard telemetry + capturing the *content* + measuring *quality* continuously.
+Standard telemetry, plus capturing the content, plus measuring quality continuously.
 
----
+## In plain words
 
-## Traces: the Unit is the Task, Not the Request
+Normal monitoring tells you when a request was slow or crashed. AI features add a new kind of failure that normal monitoring can't see: the request succeeded, returned quickly, and the answer was wrong. Sometimes subtly, sometimes only now and then, sometimes only visible across thousands of answers. LLM observability means recording what the model was actually given and what it said, and continuously measuring whether the answers are any good.
 
-An agent task = LLM calls + tool calls + retrievals + retries across nodes (and possibly services). You need the full tree under one trace:
+## Why it matters: the problem
+
+Imagine it's 2 a.m. and nothing is paging. Your FastAPI service is green: p99 latency is fine, error rate is zero, every pod is healthy in Kubernetes. Meanwhile your LangGraph research agent has been telling users for six hours that a product is out of stock, because a retrieval step started pulling an old inventory snapshot. Every request was a 200. Classic observability, covered in [productionizing](../../system-design/productionizing.md) section 2, was never built to notice this.
+
+The morning brings a second surprise: the bill. One agent got stuck in a loop retrying a failing tool call and burned through a week's token budget overnight.
+
+Both failures were invisible to request-level metrics. You need traces where the unit is the whole agent task, metrics specific to language models like tokens and cost, and a quality layer that grades live answers. This applies anywhere models run in production: chat products, RAG over internal docs, multi-agent systems, and every eval pipeline that needs real cases.
+
+## How it works
+
+Follow one agent task from start to finish.
+
+A user asks your supervisor agent a question. A trace starts, tagged with a trace ID, the user, the agent name and the agent version. The supervisor node makes an LLM call, and that call becomes a span recording the model, the prompt version, tokens in and out, Time To First Token, or TTFT, and the cost.
+
+The supervisor hands off to a researcher node. That node runs a retrieval, logged with the query, the IDs of the top k chunks and their scores, and then another LLM call. Then an executor node makes three tool calls, each logged with the tool name, the arguments, the latency and any error. The trace ID is propagated into every one of those downstream tool calls, the agent version of correlation IDs. Finally the answer goes back to the user, and if the user later clicks thumbs-down, that feedback attaches to the same trace.
+
+Here is that tree as a sketch. The task sits at the root, with one branch per node, and each branch shows what gets recorded.
 
 ```
 task (trace_id, user, agent, version)
@@ -15,42 +31,96 @@ task (trace_id, user, agent, version)
 ├─ node: executor    → tool_call (name, args, latency, error) × 3
 └─ final answer (+ eventual user feedback)
 ```
-- **OpenTelemetry GenAI semantic conventions** exist for exactly this (span attrs for model, token counts, tool names) — use them so LLM spans live in the *same* traces as your FastAPI/DB spans (you already run OTel; this is additive, not a parallel stack). LangGraph/LangChain callbacks → OTel exporters, or platforms (LangSmith, Langfuse, Braintrust, Arize Phoenix) that speak it.
-- **Capture prompts and completions** (the payloads), with PII scrubbing rules and retention limits — without content, "why did it answer that?" is unanswerable. Sample if volume demands, but never sample errors/low-confidence out.
-- Propagate `trace_id` into every downstream tool call — the agent version of correlation IDs.
 
-## Metrics: Three Layers
+The key idea is that the trace contains the payloads, the actual prompts and completions. When someone asks "why did it answer that?", you can open the trace and see exactly what was in the context.
 
-**1. System (RED, per model/endpoint):** request rate, error rate (API errors, timeouts, rate-limit hits), TTFT & TPOT percentiles (`../inference/serving_throughput.md`), provider availability (multi-provider fallback decisions come from this).
+Meanwhile, a background job runs cheap graders on a sample of finished traces, and the bad ones flow into a review queue and then into the eval set. That loop, covered below, is the real point of the whole system.
 
-**2. LLM-specific health:**
-- Token usage in/out + **cost, attributed** (per user, feature, agent, node) — cost anomaly alerts catch runaway loops before the invoice does (`../inference/cost_engineering.md`)
-- **Schema/parse failure rate** (structured outputs), **tool-call error rate per tool**, retry rates, agent iterations-per-task, cache hit rate (prompt cache + semantic cache)
-- Guardrail/refusal trigger rates
+## The mental model
 
-**3. Quality (the new layer):**
-- **Online evals:** run cheap graders on a sample of live traffic — faithfulness-to-context, judge scores on a rubric, abstention rate (`evals.md` mechanics, applied continuously)
-- **User feedback signals:** explicit (thumbs) and implicit (regenerate clicks, immediate rephrasings, task abandonment, human-agent escalations) — implicit signals are higher-volume and less biased
-- **Drift watch:** score trends per model version and over time — provider-side model updates shift behavior under a pinned prompt; a slow eval-score slide is your early warning
+Think of an airline's flight data recorder plus a maintenance program. Classic monitoring is the control tower: it knows whether each plane took off and landed on time. But a plane can land on time with a failing engine. The flight recorder captures everything that happened inside the flight, including the cockpit voice. The maintenance team reviews flagged flights, and every incident becomes a new item on the pre-flight checklist.
 
-## The Feedback Flywheel (what it's all for)
+Map the parts. The control tower is your RED metrics. The flight recorder is the full trace with prompts and completions. A flight is one agent task, not one radio call. The cockpit voice recording is the captured content. The maintenance review of flagged flights is the human review queue. And the growing pre-flight checklist is your eval set, which every incident gets added to.
+
+Where the analogy breaks: planes have mostly deterministic failures, and a recorder is read only after an incident. With LLMs, quality degrades quietly and statistically, so you read a sample of the recordings continuously, not just after a crash.
+
+## The types, from simple to deep
+
+### Traces: the unit is the task, not the request
+
+An agent task is a set of LLM calls, tool calls, retrievals and retries spread across nodes, and possibly across services. You need the full tree under one trace.
+
+The **OpenTelemetry GenAI semantic conventions** exist for exactly this. They define span attributes for the model, token counts, tool names and so on. Use them so that LLM spans live in the same traces as your FastAPI and database spans. If you already run OpenTelemetry, this is additive, not a parallel stack. You can route LangGraph or LangChain callbacks into OpenTelemetry exporters, or use platforms that speak it, such as LangSmith, Langfuse, Braintrust or Arize Phoenix.
+
+**Capture prompts and completions**, with PII scrubbing rules and retention limits. PII means Personally Identifiable Information. Without the content, "why did it answer that?" is unanswerable. You can sample if volume demands it.
+
+*Pause here: you're sampling ten percent of traces to save storage. Which traces must never be sampled out?*
+
+Errors and low-confidence answers. Those are exactly the ones you'll need later, so keep all of them and sample only the healthy traffic.
+
+### Metrics layer one: system health
+
+This is the familiar RED set, short for Rate, Errors and Duration, broken down per model and per endpoint. It covers request rate, error rate including API errors, timeouts and rate-limit hits, and percentiles for TTFT and Time Per Output Token, or TPOT. See [serving throughput](../inference/serving_throughput.md). It also covers provider availability, which is what your multi-provider fallback decisions come from.
+
+### Metrics layer two: LLM-specific health
+
+This layer watches the machinery that is unique to language models.
+
+Track token usage in and out, and **cost, attributed** per user, per feature, per agent and per node. Cost anomaly alerts catch runaway loops before the invoice does, see [cost engineering](../inference/cost_engineering.md).
+
+Track the **schema or parse failure rate** for structured outputs, the **tool-call error rate per tool**, retry rates, agent iterations per task, and cache hit rate for both the prompt cache and any semantic cache. Also track how often guardrails and refusals trigger.
+
+### Metrics layer three: quality, the new layer
+
+This is the part classic monitoring has no equivalent for.
+
+**Online evals** run cheap graders on a sample of live traffic: faithfulness to context, judge scores against a rubric, and abstention rate. These are the mechanics from [evals](evals.md), applied continuously.
+
+**User feedback signals** come in two kinds. Explicit feedback is thumbs up or down. Implicit feedback is regenerate clicks, immediate rephrasings, task abandonment, and escalations to a human agent. Implicit signals are higher-volume and less biased, so don't ignore them.
+
+**Drift watch** means tracking score trends per model version and over time. Provider-side model updates shift behavior even under a pinned prompt, and a slow slide in eval scores is your early warning.
+
+### The feedback flywheel: what it's all for
+
+This flow starts with production traces. You sample them and flag failures, such as low judge scores, thumbs-downs and schema failures. Flagged traces go to a human review queue, reviewed ones become labeled cases, and those are appended to the eval set. Then you fix the issue, and the case protects against that regression from then on.
+
 ```
 production traces → sample/flag failures (low judge score, thumbs-down, schema fail)
    → human review queue → labeled cases → APPEND TO EVAL SET → fix → regression-protected
 ```
-This loop is the actual product of observability — telemetry that never becomes eval cases is a dashboard, not a system. Make "promote trace to eval case" a one-click internal tool.
 
-## Debugging Playbook
+**This loop is the actual product of observability.** Telemetry that never becomes eval cases is a dashboard, not a system. Make "promote trace to eval case" a one-click internal tool.
+
+### Debugging playbook
+
+When the agent does something weird, open the full trace and find which node did it, which prompt version it ran, and what was in its context. The usual culprit is polluted context, often a big tool output dumped into the prompt.
+
+When quality drops and nothing was deployed, suspect a provider model change. Diff the eval scores by model snapshot, and check whether the prompt-cache hit rate collapsed.
+
+*Pause here: cost spiked overnight with no traffic increase. Where do you look first?*
+
+The attribution metric. It points you to the culprit, which is usually a runaway loop showing up as high iterations per task, transcript growth, or a drop in cache hits.
+
+When latency spikes, split TTFT from TPOT. A high TTFT points to prefill or queueing, while a high TPOT points to decode contention, see [inference internals](../inference/inference_internals.md).
+
+When schema failures appear sporadically, cluster the failing inputs. They almost always share a trait, like length, language, or a particular edge case, and that trait becomes a new eval slice.
+
+Quick reference:
+
 | Symptom | First look |
 |---|---|
 | "Agent did something weird" | Full trace: which node, which prompt version, what was in context (usually: polluted context/tool dump) |
 | Quality dropped, nothing deployed | Provider model change → diff eval scores by model snapshot; check prompt-cache hit collapse |
 | Cost spike | Attribution metric → runaway loop (iterations/task), transcript growth, cache-hit drop |
-| Latency spike | TTFT vs TPOT split → prefill/queueing vs decode contention (`../inference/inference_internals.md`) |
+| Latency spike | TTFT vs TPOT split → prefill/queueing vs decode contention ([inference internals](../inference/inference_internals.md)) |
 | Sporadic schema failures | Cluster the failing inputs — they share a trait (length, language, an edge case) → new eval slice |
 
-## Alerting
-Symptom-based, per `productionizing.md` §11: cost/min anomaly, schema-failure rate > x%, judge-score drop > y over 1h, tool error rate per tool, provider error/latency SLO burn. Every alert links to the traces behind it.
+### Alerting
+
+Alert on symptoms, following section 11 of [productionizing](../../system-design/productionizing.md). Good alerts are a cost-per-minute anomaly, the schema failure rate going above some x percent, the judge score dropping by more than some y over an hour, the tool error rate per tool, and burn on your provider error or latency SLO. **Every alert should link to the traces behind it.**
 
 ## Related
-- `evals.md` (the flywheel's other end), `../inference/cost_engineering.md`, `../../system-design/productionizing.md` §2/§11
+
+- [Evals](evals.md): the flywheel's other end.
+- [Cost engineering](../inference/cost_engineering.md).
+- [Productionizing](../../system-design/productionizing.md), sections 2 and 11.
