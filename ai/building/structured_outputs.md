@@ -99,6 +99,38 @@ A plain retry rolls the same dice. "Priority must be between 1 and 5; you sent 7
 
 Grammar constraints generalize well past JSON. For SQL, constrain output to your dialect and to read-only verbs, and pair that with a least-privilege database role (see `../llm_agent_security.md`). For classification, mask to exactly the label tokens; that also makes the log-probability confidence clean, because all the probability lands on real labels. You can also constrain code to be syntactically valid, or constrain output to a domain-specific language, or DSL.
 
+## Practice rep (55 min, pass/fail)
+
+Fifty-five minutes, pass or fail. You need Python, Pydantic and an API key for a provider that offers both a JSON mode and a strict structured-output mode. You will measure the three tiers side by side, build the belt-and-suspenders classifier from this doc, and see shape without truth. Write predictions in `structured_lab.md` before each run.
+
+1. **The three tiers, measured, 20 minutes.** Write or generate one hundred short support tickets. Classify every ticket three times, at a temperature of about 1 so failures show up: tier one with the schema only in the prompt, tier two with JSON mode, tier three with strict schema mode using the `Verdict` model. For each tier, count two things separately: parse failures, where the text isn't JSON at all, and schema failures, where `Verdict.model_validate_json` rejects it. Predict both counts for each tier first.
+2. **Belt and suspenders, 20 minutes.** Implement the `classify` function from this doc against your real model. Then wrap the model call in a fake that returns priority 7 on the first attempt, and show that the retry with the validation error fed back produces a valid answer. Make the fake fail every time, and show the function raises `StructuredOutputError` instead of looping. Add a counter for schema failures so you could graph it.
+3. **Shape is not truth, 15 minutes.** Write ten deliberately vague tickets, like "thing is weird sometimes, pls look". Run them with the strict schema as it is, and then with an added `unable_to_determine` category. Predict how many vague tickets get a confident, specific label in each version.
+
+**Pass:** predictions written first. Your part 1 log has parse and schema counts for all three tiers, with tier two showing zero parse failures and tier three showing zero parse failures and zero shape failures. If any range check like priority between 1 and 5 still failed in tier three, you note it as the reason to validate anyway. Part 2 shows both the successful retry and the clean terminal error. In part 3, the escape-hatch version labels fewer vague tickets with a confident specific category.
+
+**Fail:** any prediction skipped, parse and schema failures lumped into one number, or a retry loop with no limit.
+
+## Self-check (5 questions, answers at bottom)
+
+1. With JSON mode on, can the model still return `{"urgency": "high"}` for your ticket schema? What closes that gap?
+2. How does schema-constrained decoding work under the hood?
+3. If constrained decoding guarantees the shape, why validate with Pydantic anyway?
+4. Why is `reasoning` the first field in the `Verdict` schema?
+5. At 2 a.m. the human-review queue triples, yet nothing errored. What probably happened, and what should have warned you?
+
+---
+
+<details><summary>Answers</summary>
+
+1. Yes. JSON mode guarantees syntactically valid JSON, any valid JSON, not your schema. Tier three, schema-constrained decoding, closes it, because invalid field names and types can't be produced at all.
+2. The schema or grammar is compiled into a state machine that walks alongside generation. At every step it computes which tokens could still lead to valid output, and the rest have their logits set to negative infinity, so their probability is zero. Libraries like Outlines, XGrammar and llguidance do this, and because masks are compiled ahead of time the overhead is close to zero in most cases.
+3. Defense in depth. Provider modes have edge cases, and the shape being right says nothing about the content being right. Validation also gives you an error message to feed back on retry.
+4. Forcing rigid JSON right away removes the model's scratchpad, because each token can only build on the ones before it. Putting reasoning first lets it think before it commits to a category and priority.
+5. A model update shifted confidence scores down, so the 0.5 gate started escalating good answers. Dashboards on the schema-failure rate and the confidence distribution, tracked as first-class metrics, would have shown the drift before reviewers did.
+
+</details>
+
 ## Related
 
 - `tool_use.md`, `../foundations/sampling_decoding.md` (logit masking is sampling machinery), `prompt_engineering.md`

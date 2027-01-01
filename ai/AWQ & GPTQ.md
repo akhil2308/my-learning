@@ -88,6 +88,38 @@ Quick reference:
 
 **Use QAT or QAD only if you are training or fine-tuning your own model** and need it to be extremely small and efficient for a specific device, like a phone or a hearing aid. Otherwise, take advantage of QAT checkpoints when model creators publish them.
 
+## Practice rep (45 min, pass/fail)
+
+Forty-five minutes, pass or fail. You need only Python and NumPy on your laptop, no GPU. You will build a toy version of the core AWQ idea and watch it work, then watch it break when the calibration data is wrong. Write every prediction in a file called `quant_lab.md` before you run anything.
+
+1. **Memory math, 10 minutes.** Without a calculator first, write down the weights-only memory for a 7B and a 70B model at 16, 8 and 4 bits. Then check your numbers against the doc's 140 gigabytes and 35 gigabytes for 70B. Finally, open a model hub page for a 4-bit AWQ or GPTQ version of a 7B model and note its file size. If it is bigger than your estimate, write one sentence on where you think the extra comes from.
+2. **Round-to-nearest versus activation-aware, 20 minutes.** Make a random weight matrix of 1024 rows by 4096 columns, and a batch of 256 activation rows where about 1 percent of the input channels are multiplied by 20, so they play the salient channels. Quantize the weights to 4 bits with plain round-to-nearest, in groups of 128 with one scale per group, and measure the relative error of the layer's output, the activations times the weights. Then do the AWQ trick: multiply the salient weight columns by a scale `s` before quantizing, and divide by `s` afterwards. Sweep `s` over 1, 1.5, 2, 4 and 8. Predict the shape of the curve first: does error keep falling as `s` grows, or is there a sweet spot?
+3. **Wrong calibration, 15 minutes.** Keep the scales you picked using the first activation batch, but now test on a second batch whose large channels are a different random 1 percent. This is the "calibrated on generic English, served Hindi support chats" situation from the doc. Predict whether the gain survives, then measure.
+
+**Pass:** all predictions written before running. The best `s` in part 2 gives clearly lower output error than `s` equal to 1, and you can say in one sentence why a very large `s` makes things worse again. In part 3 the gain shrinks or turns into a loss, and you explain it in one sentence that uses the words "salient channels" and "calibration set".
+
+**Fail:** any prediction skipped, a part 2 result where scaling never helps and you can't explain why, or an explanation that says "AWQ keeps the important weights at higher precision", which is the simplified telling the doc warns about.
+
+## Self-check (5 questions, answers at bottom)
+
+1. Why does a 70B model need at least two 80 gigabyte GPUs at 16 bits but fit on one card at 4 bits?
+2. AWQ finds roughly 1 percent of salient weights. What does it actually do with them, and why not simply keep them at high precision?
+3. How does GPTQ keep a layer's output close to the original, and what is the Hessian approximation for?
+4. In quantization-aware training, what is fake quantization, and why is the straight-through estimator needed?
+5. Your new 4-bit model chats fine but fails multi-step arithmetic in a finance agent. What are your options, from cheapest to most expensive?
+
+---
+
+<details><summary>Answers</summary>
+
+1. At 16 bits each parameter takes two bytes, so 70 billion parameters is about 140 gigabytes of weights before the KV cache, more than one 80 gigabyte card. At 4 bits it is about 35 gigabytes, which fits on one card with room left for requests.
+2. It scales up the salient channels before quantizing and compensates for the scale elsewhere, so the rounding error on those weights becomes relatively smaller. Every weight still ends up in 4 bits, which keeps the kernels simple and fast. Mixed precision would make the hardware path messier.
+3. It quantizes one column at a time, and after each column it updates the remaining unquantized weights to cancel the error it just introduced, measured on the calibration data. The Hessian approximation says how sensitive the layer's output is to each weight, so it knows how to spread the correction.
+4. Fake quantization means rounding the weights to the low-precision grid in the forward pass and then using them as if they were real values, so the model sees its own rounding errors. Rounding has no useful gradient, so the straight-through estimator pretends rounding passes the gradient straight through, which lets training adjust the weights anyway.
+5. First try the other post-training method or a calibration set that matches your real traffic. Next, move that workload to 8 bits. Finally, use a QAT release of the model if the creator publishes one. Either way, evaluate on that task, because aggregate benchmarks barely move when one capability gets hurt.
+
+</details>
+
 ## Related
 
 - [LoRA and PEFT](training/lora_peft.md), where QLoRA uses 4-bit quantization on the training side.

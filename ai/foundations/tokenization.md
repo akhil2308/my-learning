@@ -77,6 +77,38 @@ Keep a token counter in dev tooling and log token counts per request, the core o
 
 No. That is twenty million tokens, a hundred windows' worth. You need retrieval.
 
+## Practice rep (45 min, pass/fail)
+
+Forty-five minutes, pass or fail. You need Python and the `tiktoken` package, installed in a throwaway virtual environment. Write every prediction in a file called `token_lab.md` before you run anything.
+
+1. **The token tax, 15 minutes.** Pick one paragraph of a support article, about a hundred English words, and get the same paragraph in Hindi, from a translator tool or your own writing. Also write the same fact as compact JSON with short keys, and again with long descriptive keys. Predict the token count of each, then count them with one encoding, for example `tiktoken.get_encoding("cl100k_base")`, and compute words per token and characters per token for the English.
+2. **See what the model sees, 15 minutes.** Print the decoded pieces for "strawberry", "tokenization", "1234567", "hello" and " hello" with a leading space, using `enc.decode([t])` on each token ID. Then take a normal prompt, paste a zero-width space and a non-breaking space into it, and compare the token IDs with the clean version. Write one sentence on why a letter-counting question is hard for the model.
+3. **The feasibility check, 15 minutes.** Write a small function that takes a list of documents, a context window size and a reserve for instructions and output, counts tokens per document, and says whether everything fits or how many windows' worth it is. Run it on a folder of your own Markdown notes.
+
+**Pass:** all predictions are written down before running, and the direction is right for at least four of the five comparisons in part one. You show the Hindi paragraph costing more tokens than the English one, and the long-key JSON costing more than the short-key JSON, with the numbers logged. Part two shows that "hello" and " hello" get different token IDs and that the invisible characters change the ID sequence. The part-three function counts tokens, not characters.
+
+**Fail:** any prediction missing, a budget that counts characters or words instead of tokens, or an explanation of the strawberry problem that doesn't mention that the model sees chunks rather than letters.
+
+## Self-check (5 questions, answers at bottom)
+
+1. In two sentences, how does Byte-Pair Encoding build its vocabulary, and why can it never hit an unknown word?
+2. Why does the same support article cost more, and fit less, in Hindi than in English?
+3. Why is "how many r's in strawberry" hard for a model that writes good code?
+4. Your latency is too high. Why is asking for shorter output usually a bigger win than trimming the prompt?
+5. You measured token counts with one provider's tokenizer and are moving to another model family. Can you reuse the numbers?
+
+---
+
+<details><summary>Answers</summary>
+
+1. It starts from raw bytes and keeps merging the most frequent adjacent pair into a new token until the vocabulary reaches its target size. Because everything bottoms out in bytes, any text can be written with byte-level tokens, so nothing is ever unknown, only more expensive.
+2. Underrepresented languages got fewer merges when the vocabulary was built, so the same meaning splits into more, smaller tokens, often two to four times as many. You pay per token and the window is counted in tokens, so the cost goes up and the effective context goes down.
+3. The model never sees letters. It sees chunks like "str" and "awberry", so the letters inside a chunk aren't directly visible to it. Character work like counting, reversing or exact lengths belongs in a code tool.
+4. Output tokens are generated one at a time, so latency scales with output length far more than with input length. Terse output is a latency optimization.
+5. No. Tokenizers differ per model family, so token counts, costs and context fits aren't portable. Recount with the target model's own tokenizer.
+
+</details>
+
 ## Related
 
 - [Transformers & attention](transformers_attention.md)

@@ -104,6 +104,38 @@ Imagine it is 2 a.m. and users report that streaming answers freeze for a second
 
 **Stack choices.** vLLM is the default, with the broadest ecosystem. SGLang brings the radix cache and fast structured output. TGI is Hugging Face's server. TensorRT-LLM gives NVIDIA-tuned peak performance at the cost of more build pain. And llama.cpp and Ollama cover local, CPU and Mac use; your M5 runs this class.
 
+## Practice rep (50 min, pass/fail)
+
+Fifty minutes, pass or fail. You don't need a GPU for this one. First you build a toy scheduler in plain Python, then you measure a real streaming endpoint. Write your predictions down before you run anything.
+
+1. **Tour bus versus city bus, 20 minutes.** Write a small simulator with eight batch slots. Generate 200 requests that arrive over time, where most want 20 to 50 output tokens and about one in ten wants 1,000 or more. On every simulated step, each active sequence emits one token. Implement static batching, which fills eight slots and waits until all of them finish, and continuous batching, which refills a slot on the very step it frees up. Before running, predict how much higher continuous batching's tokens per step will be, and what happens to the p99 completion time of the short requests. Then record total steps, average tokens per step, and p50 and p99 request latency in steps, for both schedulers.
+2. **Measure TTFT and TPOT, 20 minutes.** Pick a streaming endpoint: Ollama with a small model on your Mac, or any hosted API that streams. Send 20 requests with a short prompt, then 20 with a long prompt of a few thousand tokens. Put a unique number at the start of each long prompt, so a prefix cache can't hide the prefill work. Timestamp the first token and every later token with `time.perf_counter`. Predict first which metric the long prompt moves the most: time to first token, or time per output token. Then compute p50 and p99 of each.
+3. **Goodput, 10 minutes.** Set two service-level objectives yourself, for example time to first token under one second and time per output token under 50 milliseconds. Compute goodput for both runs, meaning the fraction of requests that met both targets. Finish with one paragraph: if goodput collapsed only on long prompts in production, which technique from this doc would you reach for first, and why.
+
+**Pass:** the simulator's numbers, saved in a `serving_lab.md` file, show continuous batching with more tokens per step than static batching and a lower p99 for short requests. Your written prediction about which metric the long prompt moves was made before measuring, and is checked against the data. Goodput is computed for both runs, with your targets stated. The final paragraph names a specific technique, such as chunked prefill or disaggregated prefill, and ties it to the prefill-versus-decode interference it fixes.
+
+**Fail:** any prediction written after the run, a report that gives only tokens per second with no latency percentiles, or a final paragraph that says "get a bigger GPU."
+
+## Self-check (5 questions, answers at bottom)
+
+1. Why does batching multiply decode throughput almost for free, and why does it stop being free as the batch grows?
+2. Name the three wins of paging the KV cache, and say why RadixAttention matters so much for agent workloads.
+3. Why is speculative decoding lossless, and on what kind of output does it help the least?
+4. Why is goodput a more honest metric than raw tokens per second?
+5. It's 2 a.m., streaming answers freeze for a second or two at random, and GPU utilization looks fine. Which two things do you check, and what is the fix for each?
+
+---
+
+<details><summary>Answers</summary>
+
+1. Decode is memory-bandwidth-bound. Every step has to load all the weights anyway, and that one load can feed the next-token math for many sequences at once. But each extra sequence adds contention, so per-token latency rises, and each one takes KV-cache memory. So the batch size is a throughput-versus-latency policy, set with caps and priority queues.
+2. First, almost no fragmentation, so more sequences fit on each GPU. Second, copy-on-write prefix sharing, so requests with the same system prompt share the same physical pages. Third, RadixAttention generalizes that with a prefix tree over recent requests' caches, so any new request reuses its longest matching prefix. Agents re-send a growing transcript on every step, so nearly all of each request is a prefix the server has already computed.
+3. A rejection-sampling rule decides which drafted tokens to accept, and it makes the output distribution identical to running the big model alone. So it's pure speed, not a quality trade. It helps least on high-entropy output, like creative writing, where the draft guesses wrong often and few tokens get accepted per big-model step.
+4. Because you can push tokens per second up with giant batches that blow your latency targets. Goodput counts only the requests that met both the time-to-first-token and the time-per-output-token objectives, so it measures the capacity users actually feel. Set the objectives first, then maximize goodput.
+5. Check the preemption counter, and check incoming prompt lengths. A climbing preemption counter means you're admitting more requests than KV memory can hold, so sequences get evicted and recomputed; the fix is admission control. Huge incoming prompts mean their prefill is stalling everyone's decode; the fix is chunked prefill, or, at the frontier, running prefill and decode on separate GPU fleets.
+
+</details>
+
 ## Related
 
 - `inference_internals.md` covers the mechanics.

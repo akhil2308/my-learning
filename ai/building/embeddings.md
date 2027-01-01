@@ -79,6 +79,38 @@ Truncate with a Matryoshka model, quantize to int8, rescore the top candidates a
 - **Lightweight classification** means embedding plus logistic regression. It trains in seconds and often beats prompting for stable label sets, at close to zero inference cost.
 - **Routing** embeds the request and picks the specialist agent or prompt whose centroid, the average vector of its examples, is nearest. It's cheaper than a language-model router call.
 
+## Practice rep (50 min, pass/fail)
+
+Fifty minutes, pass or fail. You need Python, NumPy, an API key for an embedding model, and Postgres with pgvector, for example the `pgvector/pgvector` Docker image. You will reproduce the help-centre bugs from the top of this doc, fix one with hybrid search, and measure the Matryoshka trade-off on your own notes. Write predictions in `embeddings_lab.md` before each run.
+
+1. **The failure zoo, 20 minutes.** Write about thirty short help-centre chunks. Include five invoice chunks with numbers like `INV-20931` and `INV-20913`, one chunk saying "the plan covers dental" and one saying "the plan does not cover dental", and a "Resetting your password" article. Embed them, with the `query:` and `passage:` prefixes if your model expects them, and store them in pgvector with the model name beside each row. Run three queries: "INV-20931", "does the plan cover dental" and "can't get into my account". Predict the top result of each, then check. Now add Postgres full-text search as the keyword side, merge the two ranked lists, for example with reciprocal rank fusion, and rerun the invoice query.
+2. **Scores are relative, 10 minutes.** For five queries that have a right answer and five that have none in your corpus, record the top score under two different embedding models. Predict whether one fixed threshold like 0.8 separates the two groups under both models.
+3. **Matryoshka on your own notes, 20 minutes.** Split this repo's markdown files by heading into a few hundred chunks and embed them with a model that supports shortened vectors. For twenty questions about your notes, compute exact top-10 at full dimension with NumPy. Then truncate every vector to 256 dimensions, renormalize, and compute top-10 again. Then take the top 50 from the truncated search and rescore them at full dimension. Predict recall at 10 for both, against the full-dimension results. Finally, work out by hand the raw storage for ten million chunks at 1536 dimensions and four bytes per number.
+
+**Pass:** predictions written first. Vector-only search misses `INV-20931` as the top result, or you note honestly that it didn't, and hybrid search puts it first. You record what happened to the dental negation pair. Part 2 shows whether one threshold works across both models, with the numbers. Part 3 logs both recall numbers, rescoring is at least as good as truncation alone, and your storage estimate is roughly 60 gigabytes.
+
+**Fail:** any prediction skipped, vectors from the two models in part 2 stored in one column or index, or a part 3 conclusion drawn from raw distance values instead of from top-k order.
+
+## Self-check (5 questions, answers at bottom)
+
+1. A search for "INV-20931" returns three other invoices. Why, and what is the fix?
+2. After a model upgrade, your 0.8 relevance threshold starts letting junk through. Why?
+3. A teammate re-embeds only new documents with the upgraded model. What goes wrong, and what should every row store to make it findable?
+4. Why do people say chunking strategy is embedding strategy?
+5. What is the raw vector storage for ten million chunks at 1536 dimensions, and what are two ways to cut it?
+
+---
+
+<details><summary>Answers</summary>
+
+1. Exact identifiers embed weakly. To the model every invoice number looks like "some invoice number", and the digits barely move the vector. Hybrid search fixes it, because BM25 or keyword search catches IDs, part numbers and negations that vectors blur.
+2. Scores are relative, not absolute. A score of 0.82 only means closer than 0.79. Score distributions vary by model and corpus, so thresholds must be calibrated on labeled examples and re-calibrated whenever the model changes.
+3. Vectors from different models or versions live in incompatible spaces, so distances between them mean nothing. Search doesn't crash; it just gets quietly worse. Store the raw text and the model version with each vector, and re-embed the whole corpus as a batch job.
+4. One vector per chunk means averaging, so a chunk about five topics embeds as a muddy average of all five. Chunks should be one coherent idea, roughly 200 to 500 tokens, with some overlap, and adding the title and section as context sharply improves retrieval.
+5. Ten million times 1536 times four bytes is roughly 60 gigabytes before index overhead. Use Matryoshka truncation to 256 or 512 dimensions, and quantize to 8-bit integers or single bits, then rescore the top candidates at full precision and measure recall.
+
+</details>
+
 ## Related
 
 - `../rag-guide.md` (the pipeline these vectors feed), `../../system-design/data/search_and_analytics.md` (the infrastructure view), `../quality/evals.md` (retrieval metrics: recall at k, and mean reciprocal rank, or MRR)

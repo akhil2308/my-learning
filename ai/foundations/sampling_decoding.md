@@ -97,6 +97,38 @@ Quick reference:
 | User-facing prose | temp ~0.7 |
 | Creative / idea generation | temp 1.0+, or best-of-N |
 
+## Practice rep (50 min, pass/fail)
+
+Fifty minutes, pass or fail. Part one is plain NumPy. Parts two and three need an API key, and part three needs a provider whose API can return logprobs. Write predictions in `decoding_lab.md` before each run.
+
+1. **Build the sampler, 15 minutes.** Take a toy logit vector of ten tokens, with one clear winner, two close runners-up and a long tail. Write a function that applies temperature, then softmax, then top-p truncation, and samples one index. Draw ten thousand samples at temperatures of 0.2, 1.0 and 1.5, each with top-p at 1.0 and at 0.9. Predict how often the top token wins in each setting, then count.
+2. **Reproduce the ticket bug, 20 minutes.** Write a prompt that classifies a support ticket into one of six labels. Pick five tickets, including two that are honestly ambiguous. Run each ticket ten times at temperature 0.8 and ten times at zero, and record the distinct labels and any label not in your enum. Then add a schema or enum constraint and repeat the 0.8 run.
+3. **Logprobs as confidence, 15 minutes.** For the same five tickets at temperature zero, read the logprob of the chosen label token. Predict which tickets will be least confident first. Pick a threshold that would send the doubtful ones to review.
+
+**Pass:** your sampler shows the top token's share rising as temperature falls, and top-p of 0.9 removing tail tokens completely, with counts logged. Part two shows more distinct labels at 0.8 than at zero on the ambiguous tickets, and no out-of-enum labels once the constraint is on. Part three ranks the two ambiguous tickets as the least confident, or you explain in one sentence why they weren't.
+
+**Fail:** any prediction missing, a sampler that truncates before applying temperature without you noting it, or a write-up that claims temperature zero makes outputs exactly identical.
+
+## Self-check (5 questions, answers at bottom)
+
+1. What are logits, and what does temperature do to them before softmax?
+2. Why did top-p age better than top-k?
+3. Give two reasons the same request at temperature zero can still produce different text.
+4. Why is beam search mostly unused for chat models?
+5. Name two practical uses of logprobs in a production service, and the caveat about trusting them.
+
+---
+
+<details><summary>Answers</summary>
+
+1. Logits are the raw scores the model's final layer gives every token in the vocabulary. Temperature divides them before softmax: a low temperature stretches the gaps so the top token dominates, and a high one shrinks them so the tail gets a real chance.
+2. Top-p keeps the smallest set of tokens whose probabilities add up to p, so it adapts. It's narrow when the model is confident and wide when it's unsure. Top-k always keeps the same number, whatever the shape of the distribution.
+3. Floating-point math isn't associative, so different batch compositions or kernels give slightly different scores, and mixture-of-experts routing is sensitive to that. Providers also change infrastructure under you. When two tokens nearly tie, a tiny wobble flips the pick and the text diverges.
+4. It drifts toward bland, repetitive text. Open-ended generation wants sampling. Beam search stays standard in translation.
+5. Reading the label token's logprob as a confidence score to route doubtful cases to review or a bigger model, and flagging low-probability spans in factual claims as a cheap hallucination smell test. Debugging where a generation went off the rails is a third. The caveat: RLHF-trained models are overconfident, so treat logprobs as relative, not as true probabilities.
+
+</details>
+
 ## Related
 
 - [Transformers & attention](transformers_attention.md), for where logits come from.

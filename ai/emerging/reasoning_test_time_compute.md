@@ -87,6 +87,38 @@ Imagine it is 2 a.m. and your p99 latency on the invoice endpoint has tripled si
 
 Typically only the planner or the hardest analysis worker, the nodes whose output can be checked and whose mistakes are expensive. The router, the extractors and the formatters stay on standard or small models.
 
+## Practice rep (60 min, pass/fail)
+
+Sixty minutes, pass or fail. You need an API key for a provider that offers a reasoning model with an effort or thinking-budget setting, and reports thinking tokens in its usage data. Write predictions in `reasoning_lab.md` before each run.
+
+1. **Turn the dial, 25 minutes.** Build two small sets of checkable tasks with known answers. Ten easy ones, like pulling three fields out of an invoice into JSON. Ten hard ones, like multi-step logic puzzles or a small ledger reconciliation with one planted duplicate. Run both sets on a standard model, and on the reasoning model at low and at high effort. Log accuracy, thinking tokens, total latency and cost per task for each. Predict, before running, where the extra thinking will and won't pay off.
+2. **Parallel instead of longer, 20 minutes.** On the hard set, sample five answers from the standard model at a moderate temperature and take the majority vote, which is self-consistency. Compare its accuracy and total cost with the reasoning model at high effort from part one.
+3. **Write the routing table, 15 minutes.** For a supervisor graph you know, list every node and give each one a model size, an effort setting and a yes or no on tools, with a one-line reason tied to your numbers from parts one and two. Add the alert you would set on thinking tokens per request.
+
+**Pass:** predictions written first, and your logged numbers show the reasoning model gaining little or nothing on the easy set while costing clearly more per task, and gaining on the hard set. You compare self-consistency with the reasoning model on both accuracy and cost, whichever wins. Your routing table keeps extraction and formatting nodes on standard or small models with effort off, and justifies any reasoning node with a checkable output.
+
+**Fail:** any prediction missing, a comparison that reports accuracy without cost and latency, or a routing table that sets one effort level for the whole graph.
+
+## Self-check (5 questions, answers at bottom)
+
+1. Why do more thinking tokens make a transformer more capable on a hard problem?
+2. What does reinforcement learning from verifiable rewards reward, and why does that make the gains uneven across tasks?
+3. How are thinking tokens billed, and what does that do to latency?
+4. How should you prompt a reasoning model differently from a standard one?
+5. Name the four forms of test-time compute, and say when an agent loop beats pure thinking.
+
+---
+
+<details><summary>Answers</summary>
+
+1. Generated tokens are the model's only scratchpad, and each token is one more pass through the network. So more thinking tokens means more serial computation before the answer.
+2. It rewards outcomes that can be checked automatically, like a math answer matching the known result or code passing tests. The model learns that thinking longer raises verified correctness, so gains are largest in math, code, logic and structured analysis, and smaller on fuzzy tasks nobody can check.
+3. They're output tokens, billed at the output price and generated one after another before the user sees anything. For hard problems that's roughly five to a hundred times the latency and cost of a standard call, depending on the model and effort setting.
+4. Give it goals and constraints, not step-by-step instructions. "Think step by step" scaffolding and heavy few-shot chain-of-thought examples are redundant or even harmful. State the problem and the success criteria.
+5. Sequential, meaning a longer chain of thought; parallel, meaning best-of-N or self-consistency; verifier-guided, meaning generate, check and revise; and agentic, meaning tool loops. An agent loop wins when the task needs fresh information, because searching or running code beats rumination.
+
+</details>
+
 ## Related
 
 - `../training/training_pipeline.md` covers RLVR.

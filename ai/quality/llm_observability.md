@@ -119,6 +119,38 @@ Quick reference:
 
 Alert on symptoms, following section 11 of [productionizing](../../system-design/productionizing.md). Good alerts are a cost-per-minute anomaly, the schema failure rate going above some x percent, the judge score dropping by more than some y over an hour, the tool error rate per tool, and burn on your provider error or latency SLO. **Every alert should link to the traces behind it.**
 
+## Practice rep (55 min, pass/fail)
+
+Fifty-five minutes, pass or fail. You build a toy agent with fake tools, trace it with the OpenTelemetry Python SDK, then break it and debug it from the traces alone. No real model calls are needed; fake the token counts. Write your predictions down before each run.
+
+1. **Trace one task, 20 minutes.** Write three plain Python functions that stand in for a supervisor node, a researcher node and an executor node. The researcher does a fake retrieval and a fake LLM call, and the executor makes three tool calls, one of which raises an error. Wrap everything in spans under a single root span for the task, and put the task's user, agent name and agent version on the root. On each LLM span, set GenAI semantic convention attributes such as `gen_ai.request.model`, `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens`, plus the prompt and completion text. Export to the console, or to a local Jaeger or Phoenix container if you have Docker. Predict how many spans one task produces, then count them.
+2. **The runaway loop, 20 minutes.** Change the executor so it retries the failing tool twenty times before giving up. Run five tasks. From the exported span data alone, compute tokens and cost per node, using any made-up price per thousand tokens, and compute iterations per task. Predict which node will own most of the cost. Then write an alert rule as a short function that fires when cost per task goes above three times the normal baseline, and show that it fires.
+3. **Sampling and the flywheel, 15 minutes.** Write a sampler that keeps every trace with an error and ten percent of healthy ones. Run it over a hundred synthetic traces with a known number of errors, and predict how many it keeps. Then write `promote_to_eval_case(trace)`, which pulls the input, the context and the answer out of the span attributes and appends one line to an `eval_cases.jsonl` file, with an empty label field for a human to fill in.
+
+**Pass:** every span in a task shares one trace ID and forms the supervisor, researcher and executor tree under the root. The GenAI attributes and the prompt and completion text are present on every LLM span. Per-node cost is computed from span data, not from your own counters, and it identifies the looping node. The alert fires on the loop and stays quiet on a normal run. The sampler keeps every error trace. The eval case file contains real payloads that someone could actually review.
+
+**Fail:** spans from one task that end up in separate traces, cost computed outside the traces, a sampler that drops any error trace, or a prediction written after the run.
+
+## Self-check (5 questions, answers at bottom)
+
+1. Why is the unit of a trace the agent task, not the individual request?
+2. Name the three layers of metrics for an LLM application, with two examples each.
+3. You sample ten percent of traces to save storage. Which traces must never be sampled out, and why?
+4. Quality dropped this week and nobody deployed anything. What do you suspect first, and how do you check it?
+5. Describe the feedback flywheel, and explain why telemetry that never becomes eval cases is "a dashboard, not a system."
+
+---
+
+<details><summary>Answers</summary>
+
+1. Because one agent task is many LLM calls, tool calls, retrievals and retries spread across nodes and possibly services. Only the full tree under one trace lets you answer "why did it answer that?", especially when it also captures the actual prompts and completions.
+2. System health, the familiar rate, errors and duration set: request rate, error rate, and time-to-first-token and time-per-output-token percentiles. LLM-specific health: token usage and attributed cost, schema failure rate, tool-call error rate per tool, iterations per task and cache hit rate. Quality: online evals on sampled live traffic, explicit and implicit user feedback, and drift over time.
+3. Errors and low-confidence answers. Those are exactly the traces you'll need for debugging and for new eval cases, so keep all of them and sample only the healthy traffic.
+4. A provider-side model change, since that shifts behavior even under a pinned prompt. Diff the eval scores by model snapshot, and check whether the prompt-cache hit rate collapsed.
+5. Production traces are sampled and failures flagged, from low judge scores, thumbs-downs and schema failures. Those go to a human review queue, become labeled cases, and get appended to the eval set. Then you fix the issue, and that case guards against the regression from then on. Without that last step, you can watch failures but never lock in the fix, so the same bug can quietly come back.
+
+</details>
+
 ## Related
 
 - [Evals](evals.md): the flywheel's other end.

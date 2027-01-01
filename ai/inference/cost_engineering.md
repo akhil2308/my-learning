@@ -110,6 +110,38 @@ Denial-of-wallet is when a bug or an attacker makes you spend money instead of c
 
 Imagine it is 2 a.m. and an agent gets stuck retrying a failing tool, re-sending a growing transcript each time. No error is thrown, because every call succeeds. The first thing that moves is dollars per hour. That is why a cost-anomaly alert, plus a cap on tool calls per task, catches a runaway loop before anything else does.
 
+## Practice rep (60 min, pass/fail)
+
+Sixty minutes, pass or fail. You need Python and an API key for a provider that supports prompt caching and reports cached tokens in its usage data. Write predictions in `cost_lab.md` before each part.
+
+1. **Rebuild the bill, 15 minutes.** Write a function that takes a starting prompt size, the tokens added per step, the number of steps, output tokens per step, and input, output and cached-input prices, and returns the cost of one agent task with and without prefix caching. Feed it the doc's worked example: three thousand tokens to start, fifteen hundred added per step, ten steps, three hundred output tokens a step, and three and fifteen dollars per million. Predict the two totals first, then check them against the doc's numbers. Then run it for thirty steps and say how the ratio changes.
+2. **Watch the cache hit, and break it, 25 minutes.** Send a real request with a stable prefix long enough for your provider to cache, such as a system prompt plus tool schemas, then send three follow-ups that share the prefix and add a short new message each time. Log input, cached and output tokens from the usage data, and time to first token. Then put a live timestamp on the first line of the system prompt and repeat. Predict the cached-token counts for both runs first.
+3. **Fit a circuit breaker, 20 minutes.** Write a small agent loop, in LangGraph or plain Python, with a fake tool that always fails, so the agent keeps retrying. Add a cap on tool calls per task and a token budget per task that stops the loop and logs why. Run it once without the guardrails, stopping it yourself after a few calls, and once with them.
+
+**Pass:** your calculator matches the doc's figures, about twenty-nine cents of input without caching and about seven with it, within a cent, and you state that input dominates. Part two shows cached tokens on the follow-ups in the stable run and none, or nearly none, once the timestamp is on the first line, with the numbers logged. Part three stops on its own, and the log line says which limit tripped and the tokens spent.
+
+**Fail:** any prediction missing, a calculator that ignores the re-sent history and bills only each step's new tokens, or a guardrail that only limits time and has no cap on tool calls or tokens.
+
+## Self-check (5 questions, answers at bottom)
+
+1. Why does an agent task's input cost usually dwarf its output cost, even though output tokens are priced higher?
+2. What exactly does prompt caching reuse, and what single mistake kills the hit rate?
+3. How is a semantic cache different from prompt caching, and why is its similarity threshold a correctness dial?
+4. When does a cascade from a cheap model to an expensive one save money, and what metric tells you?
+5. What is denial-of-wallet, and which guardrails stop it?
+
+---
+
+<details><summary>Answers</summary>
+
+1. Because the APIs are stateless, so every step re-sends the whole growing transcript. In the worked example, ten steps sent about ninety-seven and a half thousand input tokens and wrote only about three thousand output tokens. The re-sent history is the real cost.
+2. It reuses the provider's KV cache for an exact matching prefix of the prompt, billed at roughly a tenth of the input price, with a faster first token. Any dynamic value early in the prompt, like a timestamp on the first line, means no prefix ever matches. Put stable content first and volatile content last.
+3. A semantic cache stores the full response in your gateway, keyed by meaning through embeddings, so a hit skips the model entirely. Too loose a threshold returns a confident wrong answer to a subtly different question, which is worse than paying. Start strict, tune it on your eval set, and scope the keys per tenant.
+4. When most requests are easy and the validation that decides whether to escalate is reliable. Track cost per successful task, not cost per request, because a cheap model that needs more retries and succeeds less often can lose.
+5. It's when a bug or an attacker makes you spend money instead of crashing your service, like an agent retrying a failing tool with a growing transcript. The guardrails: token budgets per user and per key, caps on recursion depth and tool calls, `max_tokens` everywhere, rate limits, and a cost-anomaly alert.
+
+</details>
+
 ## Related
 
 - `inference_internals.md` explains why output costs more than input.

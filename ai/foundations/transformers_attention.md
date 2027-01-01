@@ -81,6 +81,38 @@ The long one. Each new token attends to everything before it.
 - **Parameters**, as in 7B or 70B, are total learned weights, a rough proxy for capability and cost. With **Mixture-of-Experts, or MoE**, only a fraction are active per token. See [model architectures](../training/model_architectures.md).
 - **Hidden dimension, layers and heads** are width, depth and routing capacity, internals you rarely need beyond reading papers.
 
+## Practice rep (60 min, pass/fail)
+
+Sixty minutes, pass or fail. Parts one and two run on a laptop CPU, with NumPy and the Hugging Face `transformers` package using the small GPT-2 model. Part three needs an API key for any chat model. Write your predictions in `attention_lab.md` before each run.
+
+1. **Attention by hand, 20 minutes.** In NumPy, write single-head causal attention for a sequence of eight tokens with sixteen-dimensional random embeddings. Make query, key and value projections, score each query against the keys, apply the causal mask, softmax each row, and take the weighted sum of values. Then change the embedding of the last token and check which output rows change. Predict the answer first.
+2. **Feel the KV cache, 20 minutes.** With GPT-2, generate 200 new tokens from the same prompt twice, once with `use_cache=True` and once with `use_cache=False`, and time both. Predict the ratio first. Then time a single forward pass, the prefill, on prompts of about 100, 400 and 800 tokens, and note how the time grows.
+3. **Answer-first versus reasoning-first, 20 minutes.** Write ten multi-step word problems with known answers, the kind that need three or four arithmetic steps. Ask the model each one twice: once with "give only the final number, then explain", and once with "work through the steps, then give the final number". Score both formats.
+
+**Pass:** your attention function's mask makes every row of the weight matrix sum to one, with zeros above the diagonal, and changing the last token changes only the last output row, which you predicted. The run without the cache is clearly slower than the run with it, and you explain the gap in one sentence that says the cache stores past keys and values so history isn't recomputed. Part three has a scored table of twenty answers and a one-sentence explanation that uses the idea that reasoning tokens are the model's only scratchpad.
+
+**Fail:** any prediction missing, a mask that lets a token attend forwards, or an explanation of the cache speedup or the answer-first result that doesn't mention what the model can attend to.
+
+## Self-check (5 questions, answers at bottom)
+
+1. In one breath, trace the pipeline from your text to the next token.
+2. What are the query, key and value for a single token, and what does attention do with them?
+3. Why does forcing "answer first, then explain" tend to hurt accuracy?
+4. Why does doubling retrieved context slow down time to first token and cut how many requests fit on one GPU?
+5. The model doesn't know about something from last month, yet few-shot examples in the prompt change its behaviour right away. Square those two facts.
+
+---
+
+<details><summary>Answers</summary>
+
+1. Text becomes token IDs, the IDs become vectors, the vectors flow through a stack of transformer blocks, each with attention and an MLP, the final vector becomes scores over the vocabulary, one token is sampled and appended, and the whole loop runs again.
+2. The query is what the token is looking for, the key is what it contains, and the value is what it will contribute. Each position scores its query against all earlier keys, softmaxes the scores into weights, and takes the weighted sum of the values. It's a learned, content-based routing table, recomputed in every layer.
+3. The only working memory is the token stream. If the answer comes first, it's produced before any reasoning tokens exist to attend to, so the explanation becomes an after-the-fact justification.
+4. Attention compute grows with the square of context length, so prefill gets slower. And the KV cache grows linearly with context, so each request holds more GPU memory and fewer requests fit before memory runs out.
+5. Weights are frozen at inference, so new facts can only arrive through context. Few-shot examples work because attention routes information from them into the generation. Nothing was learned in the weights; it's retrieval plus routing inside the prompt.
+
+</details>
+
 ## Related
 
 - [Tokenization](tokenization.md)

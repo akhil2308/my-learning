@@ -198,3 +198,35 @@ Now, whenever you save a file, four things happen: it sorts your imports, upgrad
 *Pause here: if every developer has this set up, why still run Ruff in CI?*
 
 Because not everyone uses VS Code, settings drift, and some changes come from scripts or quick edits in the browser. The editor setup makes the fast path pleasant; CI is the guarantee.
+
+## Practice rep (45 min, pass/fail)
+
+Forty-five minutes, pass or fail. You build a deliberately messy file, predict exactly what Ruff will say and do, and then wire Ruff in so the mess can't come back. Use a scratch project with the `pyproject.toml` config from this doc, and Ruff added as a dev dependency. Write your predictions down before every command.
+
+1. **Predict the report, 15 minutes.** Write `app/routes.py` with these problems on purpose: imports from the standard library, a third-party package and your own code in random order; `List[str]` imported from `typing`; a string built with `%` formatting; a local variable that's assigned and never read; a function with a mutable list as a default argument; and two nested `if` statements that could be one. Before running anything, write down which rule family you expect to flag each problem, and the one rule code you already know from this doc. Then run `ruff check .` and compare line by line.
+2. **Fix versus format, 15 minutes.** Copy the file twice. On the first copy, run only `ruff format .`, and predict whether the imports get sorted. On the second copy, run `ruff check . --fix` and then `ruff format .`. Predict which problems will still be in the report afterwards because they need a human decision. Diff both copies against the original, and write one sentence for each remaining problem saying why Ruff left it to you.
+3. **Make it stick, 15 minutes.** Add a CI-style script, a Makefile target or a pre-commit hook, that runs `ruff check .` and `ruff format --check .`. Show that it fails on the messy original and passes on the fixed copy, recording the exit codes. Then add the `.vscode/settings.json` from this doc, reintroduce an unsorted import, save the file, and confirm it gets sorted on save.
+
+**Pass:** a `ruff_lab.md` file holds your prediction for every problem next to Ruff's actual rule code, with every surprise explained in one sentence. `F841` is reported for the unused variable. The format-only copy still has unsorted imports, matching your prediction. The remaining problems after the fix are listed, each with a reason. The check script exits non-zero on the original and zero on the fixed copy, and the save-time sort works.
+
+**Fail:** any prediction written after the run, the rule family guessed for fewer than all six problems, or a CI step that rewrites files instead of failing the build.
+
+## Self-check (5 questions, answers at bottom)
+
+1. What are Ruff's two jobs, and which of them should never change what your code does?
+2. Does `ruff format` sort your imports? What order should you run the commands in, and why?
+3. Name what the `I`, `UP`, `F` and `B` rule families do, and which older tool each one replaces.
+4. Why is turning on every rule Ruff has usually a bad idea?
+5. If every developer has Ruff on save in VS Code, why still run it in CI, and which two commands do you run there?
+
+---
+
+<details><summary>Answers</summary>
+
+1. Linting, with `ruff check`, looks for bugs, unused names and bad practices, and its fixes can change behavior. Formatting, with `ruff format`, rewrites spacing, indentation, line breaks and quotes, and it never changes what the code does, only how it looks.
+2. No. Import sorting is a lint rule, the `I` rule, so it runs as part of `ruff check --fix`. That's why you run check with fix first, then format.
+3. `I` sorts imports into standard library, third-party and your own code, replacing isort. `UP` modernizes syntax for your target Python version, replacing pyupgrade. `F` comes from Pyflakes and catches logical mistakes like unused variables and imports. `B` comes from flake8-bugbear and finds likely bugs, like a mutable default argument.
+4. Ruff has hundreds of rules, and some contradict each other or the formatter. Turning them all on buries the useful warnings in noise. Pick families on purpose, and add more one at a time.
+5. Because not everyone uses VS Code, settings drift, and some changes come from scripts or quick edits in the browser. The editor makes the fast path pleasant, and CI is the guarantee. Run `ruff check .` and `ruff format --check .`, which fails the build on unformatted files without rewriting them.
+
+</details>

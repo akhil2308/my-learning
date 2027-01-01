@@ -88,6 +88,38 @@ Imagine it is 2 a.m. and an agent that worked for weeks starts refunding the wro
 
 **Review context architecture like schema design.** Per agent, decide and write down what enters state, at what fidelity, who compacts, and what persists. This doc plus your habit of an architecture markdown file for the SupervisorNode is the practice.
 
+## Practice rep (50 min, pass/fail)
+
+Fifty minutes, pass or fail. You need Python, an API key, and either LangGraph or a plain hand-written loop. You will rebuild the ticket agent from this doc, watch context pollution happen, fix it at the boundary, and then write your first context bill. Write predictions in `context_lab.md` before each run.
+
+1. **Pollution, then distillation, 20 minutes.** Build a ticket agent whose orders tool returns forty fake orders with every field, around twelve thousand tokens of JSON. Give it a nine-step task that ends with "what's the shipping date for this customer's latest order?", where several other orders have similar-looking dates. Log the input tokens at every step; that's your bloat curve. Run it five times and count wrong shipping dates. Then add an extraction step at the tool boundary that keeps only the three fields of the relevant order, and run five more times. Predict the step-nine input tokens and the number of wrong answers for both versions first.
+2. **Instruction burial, 15 minutes.** Take a long transcript, tens of thousands of tokens of realistic filler, and put one rule in its middle: "always start your reply with the ticket ID". Run five times and count how often the reply follows it. Then move the rule into the system zone and restate the task at the very end, and run five more. Predict both compliance counts.
+3. **Write the context bill, 15 minutes.** Render the full prompt your agent sent at step five of part 1, before the fix. Measure what share of it is system rules, tool schemas, transcript, tool results and the current task. Write a short bill in `context_lab.md`: each line item, its share, and for each one whether it was needed now, at this fidelity, in this position.
+
+**Pass:** predictions written first. Both bloat curves are logged, and after the fix the tool-result share at step nine is small instead of the biggest line item. The distilled version gives the right shipping date in five runs out of five. Part 2 reports both compliance counts honestly, with the rules-first, task-last version at least as good as the buried one. The context bill names the biggest line item and one concrete change for it.
+
+**Fail:** any prediction skipped, a "fix" in part 1 that tells the model to ignore irrelevant orders instead of filtering at the boundary, or a context bill written from memory instead of from the rendered prompt.
+
+## Self-check (5 questions, answers at bottom)
+
+1. Why filter a tool result at the boundary instead of asking the model to ignore the noise?
+2. What is context isolation, and why is it called the strongest argument for multi-agent architectures?
+3. In what order should you position stable content, rules, evidence and the current task, and why?
+4. What are context clash and compaction amnesia, and what is the fix for each?
+5. An agent that worked for weeks starts refunding the wrong customers at 2 a.m. What is the likely cause, and where is the fix?
+
+---
+
+<details><summary>Answers</summary>
+
+1. Because the boundary is where you pay once. Let the blob in, and you pay for it in money, latency and attention on every later step, while trusting the model to ignore it every time. A model doesn't ignore clutter the way a person does.
+2. A subtask gets a fresh, empty window, does its messy exploration there, and sends back only a distilled result. The parent's context stays clean. That protection of the attention budget is a stronger reason for sub-agents than the org chart story.
+3. Stable content first, so the prompt cache, which only reuses an exact prefix, stays warm. Rules early, evidence in the middle, and the task restated at the end. Models attend best to the start and end of a context and worst to the middle.
+4. Context clash is stale earlier state contradicting fresh data, and the model may pick either; you fix it by superseding, updating the structured state instead of appending. Compaction amnesia is a summary that dropped the one ID that mattered; you fix it by keeping IDs, numbers and decisions in a lossless ledger.
+5. Poisoned persistence. A malformed tool result was saved to long-term memory, and every session since has loaded it. The fix is in what you allow into memory, not in the prompt.
+
+</details>
+
 ## Related
 
 - `../foundations/context_windows.md` is the physics of context.

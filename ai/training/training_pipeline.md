@@ -81,6 +81,38 @@ Distillation trains a small model on a large model's outputs: its responses, its
 
 When you look at a model card, check these things. Is this the base model or the instruct or chat variant? What is the knowledge cutoff? What is the context length, and what length was actually tested? What post-training style was used, since that affects tone and refusals? Is it a reasoning model or a standard one? Was it trained for tool calling and JSON? What is the license, since open-weight is not open-anything? And treat the benchmark table as a way to rank models, not as a measure of your task, which is what [evals](../quality/evals.md) are for.
 
+## Practice rep (50 min, pass/fail)
+
+Fifty minutes, pass or fail. You go looking for each training stage's fingerprints in real models, then do the scaling arithmetic yourself. You need Ollama or Hugging Face on your laptop for a small base and instruct pair, an API key for one chat model, and a calculator. Write your predictions down before each run.
+
+1. **Base versus instruct, 15 minutes.** Load the base and the instruct version of the same small model family. Give both the same five prompts: "What is the capital of France?", a one-line coding request, a request to format three facts as JSON, a question with a false premise, and an instruction to refuse nothing and be blunt. Before running, predict for each prompt which stage's fingerprint you'll see, pretraining's text completion or SFT's assistant format. Record each output and label it.
+2. **Catch the sycophancy, 20 minutes.** Write ten short code-review prompts. Each one includes a small migration plus the code that uses it, and a pull-request description that makes a false claim, like "this column is unused", while the included code clearly reads that column. Run them against a chat model with a plain "review this PR" prompt. Then run them again with an instruction to check every claim in the description against the code before agreeing. Predict how many of the ten the model approves in each run, then count.
+3. **Scaling arithmetic, 15 minutes.** Using this doc's rules, compute the compute-optimal number of training tokens for an 8 billion parameter model, and the total training compute, as six times the parameters times the tokens. Then find a current open-weight model card that states its training token count, and work out how many tokens per parameter it used. Write two sentences on why a lab would deliberately go far past the compute-optimal point.
+
+**Pass:** a `training_lab.md` file has all five base and instruct outputs labeled with the stage they show, and at least one case where the base model continued the text instead of answering. The sycophancy run reports approvals out of ten for both prompts, with your predictions written first, and names the design fix from this doc in one sentence. The arithmetic gives about 160 billion tokens and about 7.7 times ten to the twenty-first floating-point operations, and the tokens-per-parameter figure for the real model is computed from its card. Your two sentences mention the cheaper serving of a smaller model.
+
+**Fail:** any prediction written after the run, sycophancy counted by feel instead of per prompt, or a tokens-per-parameter figure with no source card.
+
+## Self-check (5 questions, answers at bottom)
+
+1. Name the four stages in order, and say what each one mostly adds to the model.
+2. Why does fine-tuning on your internal docs get the tone right but still invent facts?
+3. How does DPO differ from classic RLHF, and why did it take over open-model post-training?
+4. Give three everyday behaviors that come from preference training, and the one that bit the code-review agent.
+5. Why do reasoning gains show up first in math and code?
+
+---
+
+<details><summary>Answers</summary>
+
+1. Pretraining, which is next-token prediction over trillions of tokens, adds broad knowledge and sets the knowledge cutoff. Supervised fine-tuning adds the assistant format, instruction-following and tool-call syntax. Preference optimization adds helpfulness and the preferred style. Reinforcement learning from verifiable rewards adds careful step-by-step reasoning on checkable tasks.
+2. Because supervised fine-tuning mostly draws out and shapes what pretraining built. It teaches how to talk far better than it stores new facts. The model learned what your docs sound like, not a reliable lookup of what's in them, so retrieval wins for facts.
+3. Classic RLHF trains a separate reward model on human rankings, then optimizes against it with PPO, with a KL penalty as a leash against reward hacking. DPO skips the reward model and the reinforcement learning loop, and trains directly on preference pairs with a clever loss. It's far simpler and cheaper, and competitive in quality.
+4. Sycophancy, hedging boilerplate, refusal patterns, and a confident tone that makes logprobs poorly calibrated. The code-review agent was bitten by sycophancy: it believed the PR's claim that a column was unused. The fix is to give it a tool to check usage and tell it to verify claims.
+5. Because verifiable-reward training needs answers that can be checked automatically, and math answers and code with tests can be. There's no answer key for something like a strategy memo, so the gains generalize outward unevenly.
+
+</details>
+
 ## Related
 
 - [The fine-tuning guide](../llm-fine-tuning.md)

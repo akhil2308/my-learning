@@ -98,6 +98,38 @@ Quick reference:
 | Vision-language | image tokens = cost; check resolution handling |
 | License (Apache/community/custom) | open-weight ≠ unrestricted — read it |
 
+## Practice rep (55 min, pass/fail)
+
+Fifty-five minutes, pass or fail. This one is spec reading turned into numbers. You need a browser for Hugging Face model pages, a little Python, and for the last part an API key for any vision-capable model. Write your predictions down before you check anything.
+
+1. **Three model cards, 20 minutes.** Pick three open-weight models on Hugging Face: one dense model of around 8 billion parameters, one Mixture-of-Experts model, and one vision-language model. For each, write your predictions first: memory for the weights at 16-bit and at 4-bit, whether decode speed follows total or active parameters, the number of KV heads, the advertised context, and the license type. Then open each model's card and its `config.json` and check every line. Look for fields like `num_key_value_heads` and the expert counts.
+2. **A memory calculator, 20 minutes.** Write a Python function that takes a `config.json`, a precision, a context length and a number of concurrent sequences. It should return weight memory using the bytes-per-parameter rule from this doc, plus KV-cache memory using the formula from [inference internals](../inference/inference_internals.md). Run it on your dense model and your MoE. Predict, for an 80 gigabyte GPU at 16-bit, which of the two fits and how many 8-thousand-token sequences the one that fits can hold at once.
+3. **Resolution is a quality knob, 15 minutes.** Take one dense page with small printed numbers, such as a scanned invoice or a spec sheet. Send it to a vision model twice: once as a single downscaled image, and once tiled into four crops. Ask for the same ten small values both times. Predict which wins on accuracy and which costs more tokens, then read the token counts from the API's usage field.
+
+**Pass:** a `model_cards_lab.md` file holds all three cards' predictions next to the verified values, with every wrong prediction explained in one sentence. The calculator's output for the MoE shows memory sized by total parameters, not active, and your fit verdict for the 80 gigabyte GPU matches it. The tiling run records accuracy out of ten and token counts for both versions.
+
+**Fail:** the MoE's memory estimated from its active parameters, KV cache left out of the memory calculation, or any prediction written after checking.
+
+## Self-check (5 questions, answers at bottom)
+
+1. A card says "400B total, 17B active." What does each number tell you, and why is this model awkward to self-host?
+2. You have one 80 gigabyte GPU. Which fits better, a dense 30B model or an MoE with 120B total and 12B active, and why?
+3. Why do image inputs cost a lot of tokens, and why does a vision model misread small print on downscaled pages?
+4. What do state-space models gain over attention, what do they give up, and where did the field land?
+5. Name three roles for small language models, and the one-line pattern that sums them up.
+
+---
+
+<details><summary>Answers</summary>
+
+1. Each token only runs through about 17 billion parameters, so compute and decode speed are like a mid-size model. But all 400 billion must sit in GPU memory, because any token might go to any expert. You pay the memory bill of the total size and get the speed of the active size, which suits big provider fleets and not a small cluster.
+2. The dense 30B. At 16-bit it needs about 60 gigabytes. The MoE needs memory for all 120 billion parameters, roughly 240 gigabytes at 16-bit, even though each token uses only 12 billion of them.
+3. In the dominant late-fusion pattern, a vision encoder turns the image into token-like embeddings that the language model attends over like text, so images are just more tokens, and they cost money. If the page is shrunk before encoding, fine detail is lost before the model sees it. Tiling the page into crops is the fix, not a different prompt.
+4. They carry a fixed-size state forward, so memory doesn't grow with sequence length, compute grows only linearly, and there's no KV-cache blowup. The catch is that the fixed state must compress history, so precise long-range recall suffers. The field landed on hybrids: mostly state-space or linear-attention layers with periodic full-attention layers.
+5. The cheap tier in routing and cascades, on-device and edge inference, fine-tuning targets, and specialist agent workers. The pattern: the frontier model designs the workflow, and small models run the volume.
+
+</details>
+
 ## Related
 
 - [Transformers & attention](../foundations/transformers_attention.md)

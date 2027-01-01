@@ -88,6 +88,38 @@ Skim it quarterly. For each item, ask the three questions: does it change my rou
 
 Last reviewed: **2026-07**.
 
+## Practice rep (50 min, pass/fail)
+
+Fifty minutes, pass or fail. This is the quarterly review done for real, plus one small experiment so at least one verdict rests on your own numbers. You need an API key for one frontier model and one small model. Write everything in `landscape_review.md`.
+
+1. **Triage, 20 minutes.** Take eight items from this doc, at least two from each current. For each, answer the three questions in one line apiece: does it change my routing or cost table, does it change my architecture defaults, is it still just a demo? Give a verdict of adopt, watch or cut, and one sentence of evidence from your own work or a primary source such as release notes or a spec, not a headline.
+2. **Test one claim, 20 minutes.** Pick the small language model claim, that small models execute while frontier models design. Take fifteen volume-tier tasks from your own work, like field extraction or classification, with known answers. Predict the accuracy gap first, then run them on a small model and a frontier model, and log accuracy, latency and cost per task.
+3. **Prune the map, 10 minutes.** Write the changes you would make to this doc: which items to cut, which to promote into their own doc, and which entry in your routing table or architecture defaults changes because of part two.
+
+**Pass:** all eight items have three answers, a verdict and a piece of evidence that isn't a headline. Part two has a prediction written before the run and a logged comparison of accuracy, latency and cost. Part three names at least one concrete change, even if that change is "nothing moves, and here's why", tied to your part-two numbers.
+
+**Fail:** any verdict without evidence, a part-two comparison that reports accuracy alone, or a review that only adds items and cuts none without saying why.
+
+## Self-check (5 questions, answers at bottom)
+
+1. What are the three questions you ask of every item on the map?
+2. Why is the Model Context Protocol treated as standard, while agent-to-agent protocols are still "watch"?
+3. If a model can read a million tokens cheaply, why keep a retrieval pipeline?
+4. What is the skill shift that agentic coding brings?
+5. Why does a map like this need pruning, and how often?
+
+---
+
+<details><summary>Answers</summary>
+
+1. Does it change my routing or cost table? Does it change my architecture defaults? Is it still just a demo?
+2. MCP already changes architecture defaults: it's how your agents should reach tools, and it has won for agent-to-tool connections. Agent-to-agent protocols are past the demo stage but early on adoption, and most agents talk inside one system anyway, so you watch them and don't bet the architecture yet.
+3. A big window still suffers context rot, still costs per token, and only knows what you put in it. Retrieval is about quality and freshness, picking the right and current pieces, not just fitting things in.
+4. From writing code to specifying, reviewing and evaluating agent work. The verify loop, tools and checkpoints of coding agents are the template other domains copy.
+5. Claims in this field go stale fast, so it's a dated snapshot, skimmed quarterly and pruned about every six months. Ideas that grow up get their own doc, and ideas that fizzle get deleted, because a map that only grows becomes the noise it was meant to filter.
+
+</details>
+
 ## Related
 
 - Every doc in `emerging/`.

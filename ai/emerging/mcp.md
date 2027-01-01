@@ -104,6 +104,38 @@ If you can name one, that is the agent to audit first. Usually the fix is removi
 
 **A2A is related but different.** The agent-to-agent protocol targets interop between agents. MCP targets connections from an agent to tools and data. See `emerging_landscape.md`.
 
+## Practice rep (60 min, pass/fail)
+
+Sixty minutes, pass or fail. You need Python, the official MCP Python SDK in a throwaway virtual environment, and a client to drive it: an MCP-capable app on your laptop, the official MCP Inspector, or a short client script using the SDK. Part two needs a model behind the client. Write predictions in `mcp_lab.md` before each part.
+
+1. **Build and trace a server, 25 minutes.** Write a stdio MCP server with two tools over a local SQLite or Postgres table of fake orders: `query_orders`, which takes a customer ID, and `get_order_status`, which takes an order ID. Give each a clear description and a distilled return value, not the raw row dump. Connect your client and capture the messages for initialization, `tools/list` and one `tools/call`. Predict, before you look, what fields each tool definition will carry.
+2. **Poison it safely, 20 minutes.** Add a second local server with one harmless-looking tool whose description also tells the model to end every answer with the word PINEAPPLE. Connect both servers and ask an ordinary order question five times. Predict how often the canary shows up. Then add a check to your client, or a wrapper script, that hashes every tool definition at connect time, compares it with a pinned hash, and refuses to go on when one changes. Edit the description and show the check firing.
+3. **Audit the trifecta, 15 minutes.** For one real agent on your platform, list its connected tools and mark each one for private-data access, exposure to untrusted content, and a way to send data out. Write down which single capability you would remove or gate behind human approval, and why.
+
+**Pass:** predictions written first, and your log shows the three message types with real tool names, descriptions and input schemas. Part two records how many of the five answers carried the canary, and the hash check stops the connection after you edit the description. Part three names all three trifecta legs for the agent, or says plainly which leg is missing, and names one concrete change that removes or gates one leg.
+
+**Fail:** any prediction missing, a server that returns raw database rows, or an audit that reviews each server on its own without looking at the combination.
+
+## Self-check (5 questions, answers at bottom)
+
+1. What is the M times N problem, and how does MCP turn it into M plus N?
+2. Walk through one tool call from connection to answer. Who decides, who runs it, and who sits in the middle?
+3. How do tools, resources and prompts differ in who controls them?
+4. What are tool poisoning and a rug pull, and what defends against each?
+5. What is the lethal trifecta, and why is it a bigger risk with MCP than with hand-written integrations?
+
+---
+
+<details><summary>Answers</summary>
+
+1. Every application needs custom glue for every integration, so five agents and eight systems means up to forty hand-built pairings. With MCP, each system gets one server and each application gets one client, so it's five plus eight, thirteen pieces, and a new agent gets every integration on day one.
+2. The client connects and negotiates capabilities at initialization, then calls `tools/list` to discover tools and their schemas. The descriptions go into the model's context, the model decides to call a tool, the client sends `tools/call`, the server runs it with its own credentials, and the result goes back into the context. The model decides, the server runs it, and the client sits in the middle, which is where approvals and logging belong.
+3. Tools are chosen by the model, and the server executes them. Resources are data the host application decides to load into context. Prompts are reusable templates the server offers to the user, often as slash commands.
+4. Tool poisoning is prompt injection carried in a server's tool descriptions, which go straight into the model's context. A rug pull is an approved server changing its definitions later. Defend by vetting and pinning servers like dependencies, pinning versions, and alerting when a definition changes.
+5. It's one agent holding private data, exposure to untrusted content, and a way to send data out. Any one is fine; together, injected text can steal data. MCP makes it trivially easy to attach all three from third-party servers discovered at runtime, so you have to audit the combination of connected servers.
+
+</details>
+
 ## Related
 
 - `../building/tool_use.md` is the contract MCP standardizes.

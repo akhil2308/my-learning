@@ -108,6 +108,38 @@ Full fine-tuning updates every weight in the model. That is extremely expensive 
 
 The benefit is a drastic cut in memory, because gradients and optimizer state exist only for the adapter. That makes it possible to fine-tune large models on much more modest hardware. For the very largest models on a single consumer GPU, LoRA is usually combined with a quantized base model, a technique called QLoRA, which loads the frozen weights in 4-bit to save even more memory. See [LoRA and PEFT](training/lora_peft.md) for the deeper treatment.
 
+## Practice rep (55 min, pass/fail)
+
+Fifty-five minutes, pass or fail. Everything here runs on your laptop with the Hugging Face `transformers` and `peft` libraries and a small open model, such as a half-billion-parameter instruct model. No training run is needed to pass; you're checking every step of the data path by eye. Write each prediction down before you run the code.
+
+1. **The chat template, 15 minutes.** Take the system, user and assistant example from this doc. Load the tokenizers of two instruct models from different families, and call `apply_chat_template` on the same messages with `tokenize=False`. Before running, predict which marker tokens each one will add. Print both strings and note where the user turn ends, where the assistant turn starts, and which token marks the end of the assistant's turn. Then tokenize one of them and print the first twenty integer ids next to their decoded tokens.
+2. **Padding, masks and labels, 20 minutes.** Build four short conversations of clearly different lengths. Tokenize them as one batch, once with `padding_side="left"` and once with `padding_side="right"`. Predict how many padding tokens the shortest row gets. Print `input_ids` and `attention_mask` for both runs. Then build a `labels` tensor by copying `input_ids` and setting every padding position to -100. Check by code, not by eye, that the zeros in the attention mask and the -100s in the labels sit at exactly the same positions.
+3. **Base versus instruct, and the adapter, 20 minutes.** Load the base version and the instruct version of the same small model. Give the base model the raw text "What is the capital of France?" with no template, and give the instruct model the same question through its chat template. Record both outputs. Then wrap the instruct model with a LoRA config of rank 8 on the query and value projections. Predict what fraction of the parameters will be trainable, then call `print_trainable_parameters()`.
+
+**Pass:** both templated strings are saved in a `finetune_lab.md` file, with the end-of-turn marker for each family named. The padded batches show the padding on the side you asked for, and your code check confirms the attention mask and the -100 labels line up exactly. The trainable fraction is printed, it's well under one percent, and your prediction was written down first. You have one sentence explaining which padding side you'd use for batched generation, and why.
+
+**Fail:** the chat markers were typed by hand instead of coming from the tokenizer, padding positions are left as real labels, or any prediction is missing.
+
+## Self-check (5 questions, answers at bottom)
+
+1. You fine-tune a base model on question-and-answer text and it answers a question with another question. What went wrong, and what should you have started from?
+2. Your fine-tuned model gives a great answer, then writes "User:" and invents the next question. What's the most likely cause?
+3. Training loss keeps falling but held-out loss starts rising. What does that mean, and why does the split matter?
+4. Why is left padding the standard for batched generation, and what else has to happen with padding during training?
+5. Why does LoRA cut memory so sharply, and what does QLoRA add on top?
+
+---
+
+<details><summary>Answers</summary>
+
+1. A base model is a powerful autocomplete trained on raw internet text, so it continues the text instead of answering. For most projects you start from an instruct model, which already knows how to chat, so you're only teaching the specific behavior you need.
+2. A chat template problem. The end-of-turn marker never appeared correctly in the training data, so the model never learned to stop. Let the tokenizer apply its own template rather than writing the markers yourself.
+3. The model is overfitting, memorizing the training examples instead of learning the pattern. You can only see that signal because you held data back, which is the whole reason for the training and validation split.
+4. A decoder produces the next token right after the last position in the row. With padding on the right, it would be asked to continue from a pad token. Left padding puts the real text flush against the end. In training, either side works with a correct attention mask, and you also set padding positions in the labels to be ignored, commonly -100, so no loss is computed on them.
+5. Full fine-tuning has to hold gradients and optimizer state for every weight. LoRA freezes the main weights and trains only small low-rank adapter matrices next to selected layers, so gradients and optimizer state exist only for the adapter. QLoRA also loads the frozen base weights in 4-bit, which saves even more memory, enough for very large models on a single consumer GPU.
+
+</details>
+
 ## Related
 
 - [LoRA and PEFT](training/lora_peft.md)

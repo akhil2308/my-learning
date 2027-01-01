@@ -71,6 +71,38 @@ Because "the customer had an order issue" is a fine summary, and useless when th
 
 Name-checks for papers: rotary position embeddings, or RoPE, can be scaled so a model trained short extrapolates long; attention variants like sliding-window and sparse patterns; and better long-context training data. These extension techniques are part of why quality at extreme lengths varies so much between models claiming the same window.
 
+## Practice rep (60 min, pass/fail)
+
+Sixty minutes, pass or fail. You need an API key for a cheap, small model, and a script that counts tokens. Keep each prompt to about thirty thousand tokens so the bill stays small. Write predictions in `context_lab.md` before each run.
+
+1. **Find your U shape, 25 minutes.** Build a filler document of about thirty thousand tokens from real but unrelated text, such as old docs or public-domain prose. Insert three facts that must be combined to answer one question, for example three order amounts to be added up. Place the set of facts at the start, in the middle and at the end, and run each placement five times at temperature zero. Predict the accuracy for each placement first.
+2. **The stale tool result, 20 minutes.** Fake a twenty-turn agent transcript in which turn six has a tool result saying an order was denied and turn eighteen has one saying it was approved. Ask for the current status, ten times. Then apply one fix from the doc, either removing or summarizing old tool output, or adding a structured state block with the latest status, and run ten more.
+3. **The bill curve, 15 minutes.** Write a short script that, for a chat where each turn adds about two thousand tokens, prints total tokens billed after ten, twenty and forty turns when the whole history is re-sent every turn. Then add compaction that keeps the last five turns verbatim plus a five-hundred-token summary, and print the same totals.
+
+**Pass:** all predictions written first. Part one shows the middle placement doing no better than the start or the end, with the numbers logged, or you report honestly that your model showed no dip and say what that means for trusting spec sheets. Part two shows at least one wrong "denied" answer before the fix and fewer after it. Part three shows the re-send totals growing much faster than the number of turns, and compaction flattening the curve.
+
+**Fail:** any prediction missing, a part-one test that uses only a single fact in clean filler and calls that a long-context result, or a part-three total that counts only the new tokens per turn.
+
+## Self-check (5 questions, answers at bottom)
+
+1. What counts against the context window, and what two things can your stack do when you go over it?
+2. Your retriever returns ten chunks. Where do you put the best one, and why?
+3. What is context rot, and why do needle-in-a-haystack results overstate real capability?
+4. Why does a long chat's total cost grow roughly with the square of the number of turns?
+5. Give three ways to keep an agent's window clean as a session grows long.
+
+---
+
+<details><summary>Answers</summary>
+
+1. Everything in one request, input and output together: the system prompt, history, retrieved documents, tool results and what the model writes. Over the limit, your stack either errors or silently truncates. Silent truncation causes the weirdest bugs, because the model never saw what was cut.
+2. At the start or the end, never in the middle. Accuracy by position makes a U shape, good at the edges and worse in the middle.
+3. Performance drops as context grows, even when the extra tokens are relevant, because attention gets diluted and near-matches distract. A needle test hides one fact in clean filler, which is far easier than reasoning over several facts among plausible distractions.
+4. The API is stateless, so every turn re-sends and re-bills the whole conversation so far. Turn twenty pays for all twenty turns, and adding those up grows roughly with the square of the turn count, unless you cache or compact.
+5. Any three of these: curate retrieval to the top few chunks instead of whole documents; truncate or summarize tool outputs before they enter the transcript; compact older turns into a summary with a structured block of IDs, numbers and decisions; lay out a stable prefix for prompt caching; and hand subtasks to sub-agents with fresh windows that return only distilled results.
+
+</details>
+
 ## Related
 
 - [Transformers & attention](transformers_attention.md), for the quadratic why.
