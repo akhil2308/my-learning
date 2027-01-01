@@ -1,0 +1,60 @@
+Full file list of the ai-concepts section (path, topic). Use these paths when you name a connected doc.
+
+01-foundations/01_what_an_llm_is.md — what a large language model is: next-token prediction, weights, training vs inference, why it seems to "know" things
+01-foundations/02_how_neural_networks_learn.md — neurons, layers, loss, gradient descent, backpropagation, overfitting, generalization
+01-foundations/03_tokenization.md — BPE and friends, vocabularies, why tokens are not words, cost and multilingual effects, tokenizer quirks
+01-foundations/04_embeddings_and_vector_space.md — embeddings as meaning coordinates, cosine similarity, embedding models, dimensions, Matryoshka embeddings
+01-foundations/05_transformers_and_attention.md — the transformer block, self-attention with queries keys values, multi-head, residual stream, MLP, causal masking
+01-foundations/06_positions_and_context_length.md — positional encoding, RoPE, context window extension, lost in the middle, context rot
+01-foundations/07_sampling_and_decoding.md — logits, softmax, temperature, top-k, top-p, min-p, greedy, beam, constrained decoding basics, determinism
+01-foundations/08_scaling_laws.md — scaling laws, Chinchilla, compute budgets, data walls, emergent abilities debate, the second scaling axis
+
+02-training/01_pretraining.md — pretraining objective, data mixtures and curation, deduplication, compute, training runs, checkpoints
+02-training/02_post_training_sft_rlhf_dpo.md — instruction tuning, supervised fine-tuning, RLHF with reward models and PPO, DPO and preference optimization, constitutional methods
+02-training/03_reinforcement_learning_with_verifiable_rewards.md — RLVR, GRPO, rewards from tests and checkers, reward hacking, how reasoning models are trained
+02-training/04_fine_tuning_and_lora.md — when to fine-tune vs prompt vs RAG, full fine-tuning, LoRA, QLoRA, adapters, catastrophic forgetting
+02-training/05_distillation_and_small_models.md — knowledge distillation, small language models, on-device models, frontier designs and small models execute
+02-training/06_synthetic_data.md — synthetic data generation, self-instruct, model collapse, filtering, data flywheels
+
+03-architectures/01_mixture_of_experts.md — mixture of experts, routers, top-k experts, load balancing, total vs active parameters, expert parallelism
+03-architectures/02_efficient_attention_and_hybrid_models.md — FlashAttention, multi-query and grouped-query attention, multi-head latent attention, sliding window, sparse attention, state space models and hybrids
+03-architectures/03_multimodal_models.md — vision encoders, image tokens, audio, video, native multimodality, any-to-any models
+03-architectures/04_diffusion_models.md — diffusion for images and video, denoising, latent diffusion, flow matching, text diffusion models
+
+04-inference/01_prefill_decode_and_the_kv_cache.md — the two phases of inference, time to first token, tokens per second, the KV cache and its memory math
+04-inference/02_serving_at_scale.md — continuous batching, PagedAttention, prefix caching, prefill decode disaggregation, tensor pipeline and expert parallelism, vLLM and SGLang
+04-inference/03_speculative_decoding.md — draft and verify, acceptance rates, EAGLE style heads, multi-token prediction, when it helps
+04-inference/04_quantization.md — number formats FP16 BF16 FP8 FP4 INT8 INT4, weight vs activation vs KV quantization, GPTQ, AWQ, quality costs
+04-inference/05_gpus_for_ai_engineers.md — GPU memory hierarchy, HBM bandwidth, FLOPs, memory-bound vs compute-bound, roofline, why decode is bandwidth-bound
+04-inference/06_cost_latency_and_routing.md — token economics, prompt caching, batch APIs, model routing and cascades, semantic caching, latency budgets
+
+05-reasoning/01_reasoning_models_and_test_time_compute.md — chain of thought, thinking tokens, test-time compute scaling, thinking budgets, self-consistency, when reasoning models help or hurt
+
+06-building/01_prompting_and_context_engineering.md — prompt structure, few-shot, system prompts, context engineering, compaction, context budgets
+06-building/02_structured_outputs_and_tool_calling.md — JSON mode, schema-constrained decoding, function and tool calling, tool design, parallel tool calls
+06-building/03_retrieval_augmented_generation.md — RAG pipeline end to end, chunking, hybrid search, reranking, citation, failure modes
+06-building/04_vector_search_and_indexes.md — exact vs approximate nearest neighbour, HNSW, IVF, product quantization, pgvector, filtering, recall vs latency
+06-building/05_advanced_rag_agentic_and_graph.md — query rewriting, HyDE, agentic RAG, GraphRAG, late interaction ColBERT, contextual retrieval, long context vs RAG
+
+07-agents/01_what_an_agent_is.md — the agent loop, ReAct, tools, observations, stopping, workflows vs agents
+07-agents/02_agent_architectures_and_multi_agent.md — router, planner-executor, supervisor, hierarchical, swarm, handoffs, when multi-agent is worth it
+07-agents/03_agent_memory.md — short-term, working, long-term memory, episodic semantic procedural, memory writes, retrieval, memory poisoning
+07-agents/04_harness_engineering_and_long_running_agents.md — the harness around the model, sub-agents and context isolation, compaction, checkpoints, verification loops, multi-hour agents
+07-agents/05_protocols_mcp_a2a_and_skills.md — Model Context Protocol, Agent2Agent, agent skills, AGENTS.md, tool discovery and auth
+07-agents/06_coding_agents.md — how coding agents work, repo context, test-driven loops, sandboxes, review, benchmark issues
+07-agents/07_computer_use_and_browser_agents.md — screenshot and accessibility-tree agents, browser automation, reliability, when APIs beat pixels
+07-agents/08_voice_and_realtime_agents.md — speech to text, text to speech, speech-to-speech models, full duplex, turn taking, latency budgets
+07-agents/09_durable_execution_for_agents.md — durable workflows, Temporal-style execution for agents, idempotency, retries, human-in-the-loop approvals, resumability
+
+08-quality/01_evals_and_benchmarks.md — why evals, offline vs online, golden sets, public benchmarks and contamination, eval-driven development
+08-quality/02_evaluating_agents_and_llm_as_judge.md — LLM as judge, rubrics, pairwise, judge biases, trajectory and task-level evals, verifiable tasks
+08-quality/03_hallucination_and_grounding.md — why models hallucinate, calibration, grounding, citations, abstention, detection
+08-quality/04_observability_and_tracing.md — tracing LLM apps, OpenTelemetry GenAI conventions, spans for agent steps, cost and latency dashboards, feedback loops
+
+09-safety/01_prompt_injection_and_agent_security.md — direct and indirect prompt injection, the lethal trifecta, tool permissions, sandboxing, intent checks, agent identity
+09-safety/02_alignment_and_reward_hacking.md — what alignment means, specification gaming, reward hacking, sycophancy, deceptive behavior concerns, oversight
+09-safety/03_interpretability.md — features, superposition, sparse autoencoders, circuits, probes, steering
+09-safety/04_governance_and_regulation.md — EU AI Act, transparency duties, model cards, audit logs, data privacy for agents, what engineers must do
+
+10-landscape/01_the_ai_landscape_late_2026.md — a dated snapshot: frontier labs and model families, open-weight models, pricing trends, what changed in 2026, what to watch
+10-landscape/02_glossary.md — a spoken glossary of every term used across the section, one or two plain sentences each
