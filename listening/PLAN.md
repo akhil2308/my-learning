@@ -24,12 +24,12 @@ Branch `ai-concepts-section` holds 30 docs that pass the sound rules. Bring in o
 `git checkout origin/ai-concepts-section -- 'ai-concepts/0*'`
 
 These follow their own section order (`ai-concepts/STYLE.md` on that branch), so run them without `--full`. Do not restructure them. Fix Related or link errors, then open the pull request.
-- [ ] Phase 1 merged
+- [x] Phase 1 merged
 
 ## Phase 2: system design from saved drafts (32 docs)
 Drafts are on `docs/listen-rewrite-dsa-sysdesign-drafts`. Start each doc from `git show origin/docs/listen-rewrite-dsa-sysdesign-drafts:"<path>"`, compare with `main`, then restructure to the format. The drafts use older headings and mostly lack "Questions to sit with" and "Sources", so this is real work.
 
-- [ ] A (read first): `system-design/requests/queueing_theory.md`, `system-design/resilience/capacity_estimation.md`, `system-design/data/consistency_models.md`, `system-design/data/consistent_hashing.md`, `system-design/data/event_driven_kafka.md`
+- [x] A (read first): `system-design/requests/queueing_theory.md`, `system-design/resilience/capacity_estimation.md`, `system-design/data/consistency_models.md`, `system-design/data/consistent_hashing.md`, `system-design/data/event_driven_kafka.md`
 - [ ] B: `system-design/caching.md`, `system-design/database_scaling.md`, `system-design/data/idempotency_retries.md`, `system-design/data/distributed_transactions.md`, `system-design/data/consensus_and_coordination.md`
 - [ ] C: `system-design/requests/rate_limiting.md`, `system-design/requests/api_gateway.md`, `system-design/requests/async_request_patterns.md`, `system-design/requests/backpressure_load_shedding.md`, `system-design/requests/connection_management.md`
 - [ ] D: `system-design/designs/canonical_1_shortener_ratelimiter.md`, `system-design/designs/canonical_2_feed_notifications.md`, `system-design/designs/canonical_3_chat_presence.md`, `system-design/designs/canonical_4_scheduler_storage.md`, `system-design/load balancer.md`
