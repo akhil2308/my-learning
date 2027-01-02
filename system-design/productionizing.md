@@ -1,190 +1,220 @@
-# Productionizing an Application: The Complete Checklist
+# Putting an Application into Production
 
-**Overview:** "It works on my machine" → "It runs reliably for strangers at 3 AM" is a longer journey than building the feature itself. This doc covers every dimension a production application needs, roughly ordered by the request lifecycle and then the operational lifecycle. Treat it as a checklist and a map — each section is a rabbit hole, but knowing the *categories* is what separates a demo from a product.
+## In one breath
 
----
+A working feature is the start. Production means it keeps working for strangers at three in the morning. Assume every part will fail, every release might be bad and every input might be hostile.
 
-## 1. Configuration & Secrets
+## The problem it solves
 
-- **12-Factor config:** all environment-specific values (DB URLs, API keys, feature flags) come from **environment variables**, never hardcoded, never in git. Pydantic `BaseSettings` in FastAPI.
-- **One build, many environments:** the same Docker image runs in dev/staging/prod — only config differs. If you rebuild per environment, you're testing a different artifact than you ship.
-- **Secrets management:** env vars are the floor; the ceiling is a secrets manager (AWS Secrets Manager, Vault, K8s Secrets + external-secrets-operator) with rotation. Never log secrets; scrub them from error reports.
-- **Feature flags:** decouple deploy from release. Ship dark, enable gradually, kill switch when things break.
-- **Config validation at startup:** fail fast with a clear error if a required variable is missing — not 20 minutes later on the first request that needs it.
+It works on your machine. Then a dependency slows down and every request hangs. A release breaks something and nobody knows how to undo it. A customer reports an error and there is nothing in the logs. The disk fills with old records. The backup, it turns out, never ran.
 
----
+None of these is a bug in the feature. They are missing habits around it. An interviewer asking "how would you productionise this?" wants to hear the categories and which you would do first.
 
-## 2. Observability (the big three + one)
+## Building the picture
 
-You cannot fix what you cannot see. This is the single biggest gap between hobby and production code.
+Walk the life of one service.
 
-### Logging
-- **Structured (JSON) logs** — machine-parseable, queryable. `{"level": "error", "trace_id": "...", "user_id": "...", "msg": "..."}`
-- **Correlation/request IDs:** generate at the edge, propagate through every log line and downstream call. Without this, debugging distributed flows is archaeology.
-- **Log levels used correctly:** DEBUG (off in prod), INFO (state changes), WARNING (handled anomalies), ERROR (needs human attention). Don't log every request at INFO — that's what access logs/metrics are for.
-- **Never log:** passwords, tokens, full card numbers, PII beyond what's necessary (GDPR).
-- **Centralize:** stdout → collector (Fluent Bit) → backend (Loki, ELK, CloudWatch). Grepping SSH'd boxes doesn't scale past one server.
+First it must start correctly. Settings come from outside the code, and missing ones stop it immediately with a clear message.
 
-### Metrics
-- **RED method** for every service: **R**ate (req/s), **E**rrors (error rate), **D**uration (latency histograms — track p50/p95/**p99**, never just averages; averages hide the pain).
-- **USE method** for resources: **U**tilization, **S**aturation, **E**rrors (CPU, memory, disk, connection pools).
-- **Business metrics:** signups, orders, payments — often the first signal that something technical broke.
-- Stack: Prometheus + Grafana, or OTel metrics → any backend.
+Then you must see inside it. Logs say what happened, measurements say how much and how often, and traces show where the time went.
 
-### Tracing
-- **Distributed tracing** (OpenTelemetry): a trace follows one request across services, showing where time was spent. Essential once you have >1 service or any async hops.
-- Auto-instrument FastAPI, SQLAlchemy, Redis, httpx via OTel instrumentation libraries; export to Jaeger/Tempo/vendor.
+Then the platform must manage it. It needs to know when to restart it and when to send it traffic, and it must stop without dropping requests.
 
-### Error Tracking
-- Sentry (or similar): aggregated exceptions with stack traces, release tagging, and alerting. Logs tell you *something* happened; Sentry tells you *what, how often, since which deploy*.
+Then the world must be allowed to misbehave. Set time limits on every call, retry carefully, refuse work when overloaded and stay partly useful when a dependency is down.
 
----
+Then lock it: identity, permissions and input checks.
 
-## 3. Health, Lifecycle & Deployability
+Then protect the data: controlled schema changes and backups you have restored.
 
-- **Health endpoints, two kinds:**
-  - `/health/live` (liveness): "is the process running?" — restarts the pod if failing
-  - `/health/ready` (readiness): "can I serve traffic?" — checks DB/cache connectivity; removes pod from load balancer if failing. Confusing these causes restart loops during dependency outages.
-- **Graceful shutdown:** on SIGTERM — stop accepting new requests, finish in-flight ones (with a deadline), close DB pools, then exit. Otherwise every deploy drops requests.
-- **Startup order:** run migrations *before* the app starts (K8s Job / init container), validate config, warm critical caches if needed.
-- **Zero-downtime deploys:** rolling updates (K8s default) or blue-green/canary. Requires: readiness probes working, graceful shutdown working, and **backwards-compatible changes** (see §7 on migrations).
-- **Statelessness:** no session data, uploads, or locks on local disk/memory. State lives in the DB, Redis, or object storage — this is what makes horizontal scaling and rolling deploys possible at all.
+Then ship safely: automated tests, one identified build and a rehearsed way back.
 
----
+Finally, be told when users suffer, with instructions for what to do.
 
-## 4. Reliability & Resilience Patterns
+Follow one request through a production service. It arrives over an encrypted connection. The edge gives it an identifier and checks the rate limit. The service verifies the token, then checks this user owns the record. It validates the input. It queries the database with a time limit, through a pool. It calls another service with a time limit and a circuit breaker. It logs the outcome with the identifier, adds to its latency measurements and closes its trace spans. If the other service is down, it returns a reduced but honest answer.
 
-Everything fails. Production code assumes it.
+Your feature was perhaps two of those steps. The others are what this page is about.
 
-- **Timeouts on EVERYTHING:** every DB query, HTTP call, Redis op, queue publish. A missing timeout means one slow dependency exhausts your worker pool and takes down the whole service. This is the #1 unforced error.
-- **Retries — but carefully:**
-  - Only retry **idempotent** operations and **transient** errors (timeouts, 503s — not 400s)
-  - **Exponential backoff + jitter** — synchronized retries are a self-inflicted DDoS
-  - **Retry budget/cap** — retries amplify load exactly when the system is weakest
-- **Circuit breakers:** after N consecutive failures to a dependency, stop calling it for a cooldown, fail fast, probe periodically. Prevents cascade failures.
-- **Idempotency keys:** for any mutating endpoint a client might retry (payments!), accept an `Idempotency-Key` header and dedupe server-side. "Charged twice" is a resume-updating bug.
-- **Graceful degradation:** define what happens when each dependency is down. Recommendations service dead → show defaults, not a 500. Cache down → slower, not broken.
-- **Bulkheads:** isolate resource pools (separate connection pools/thread pools per dependency) so one failing dependency can't starve the others.
-- **Backpressure & load shedding:** bounded queues, `429 Too Many Requests` when overloaded. Rejecting some traffic beats collapsing under all of it.
-- **Dead letter queues:** async messages that keep failing go to a DLQ for inspection instead of poisoning the queue with infinite retries.
+## The mental model
 
----
+Think of opening a restaurant, not cooking a dish.
 
-## 5. Security
+The recipe is your feature. Production is everything else: a fire exit, a smoke alarm, a supplier backup, a till that balances, staff who know what to do when the gas goes off and a way to pull a bad dish from the menu.
 
-- **AuthN vs AuthZ:** authenticate identity (JWT/OAuth2/sessions), then authorize *every* action server-side ("is user X allowed to touch resource Y" — the missing check is called BOLA/IDOR and it's the #1 API vulnerability).
-- **JWT hygiene:** short-lived access tokens + refresh tokens, validate signature *and* expiry *and* audience, have a revocation story.
-- **Input validation at the boundary:** Pydantic models with strict types, length limits, and enum constraints. Validate, don't sanitize.
-- **The classic injuries:** SQL injection (use parameterized queries / ORM — never f-strings into SQL), XSS (escape output), CSRF (tokens for cookie-based auth), SSRF (never fetch user-supplied URLs without an allowlist).
-- **Rate limiting:** per-user/per-IP, at the gateway or via Redis (sliding window). Protects against abuse, brute force, and accidental client retry storms.
-- **TLS everywhere**, HSTS, secure/httponly cookies, sane CORS (never `*` with credentials).
-- **Security headers:** CSP, X-Content-Type-Options, X-Frame-Options.
-- **Dependency scanning:** `pip-audit`/Dependabot/Trivy in CI — most breaches come through known CVEs in dependencies, not novel attacks.
-- **Least privilege:** the app's DB user can't DROP tables; the pod's IAM role can only touch its own bucket; no root in containers.
-- **Audit logging:** who did what when, for sensitive operations — immutable, separate from app logs.
+You do not build all of it before the first customer. You do put in the fire exit.
 
----
+The takeaway line is this. Do first what prevents disaster and what lets you see.
 
-## 6. API Design & Contracts
+## The types, going deeper
 
-- **Versioning strategy** (`/v1/`) decided *before* the first external consumer exists — you can't add it gracefully later.
-- **Consistent error shape:** structured error responses (`{"error": {"code": "...", "message": "...", "trace_id": "..."}}`) — never leak stack traces or internal details to clients.
-- **Correct status codes:** 400 vs 401 vs 403 vs 404 vs 409 vs 422 vs 429 vs 500 vs 503 — clients (and their retry logic) behave based on these.
-- **Pagination on every list endpoint** from day one (cursor-based preferred over offset for large/changing datasets). Unbounded lists are a time bomb.
-- **Documentation:** OpenAPI spec (FastAPI gives you this free — keep it accurate with response models and examples).
-- **Deprecation policy:** how consumers learn an endpoint is going away (headers, changelog, timeline).
+### Configuration
 
----
+Values that differ between environments come from the environment, and the same image runs everywhere. Rebuilding for each environment means you ship something you did not test.
 
-## 7. Data Layer Discipline
+In FastAPI, a settings class can read and validate them at start. Feature flags separate releasing code from turning it on, and give you an off switch.
 
-- **Migrations as code** (Alembic): versioned, reviewed, run automatically in the deploy pipeline, *never* hand-run SQL in prod.
-- **Backwards-compatible migrations** for zero-downtime deploys — the old code version runs against the new schema during rollout. Expand-migrate-contract pattern: add nullable column → deploy code writing both → backfill → deploy code reading new → drop old. Never rename/drop in one step.
-- **Connection pooling:** sized deliberately (pool_size × workers × pods ≤ DB max_connections, with headroom). PgBouncer when pod count grows.
-- **Backups that are TESTED:** an untested backup is a hope, not a backup. Automate restore drills. Know your **RPO** (how much data you can lose) and **RTO** (how long recovery takes).
-- **N+1 queries:** the classic ORM performance killer — eager load (`selectinload`) and watch query counts in traces.
-- **Indexes:** every column in a WHERE/JOIN/ORDER BY of a hot query. `EXPLAIN ANALYZE` is your friend. But each index taxes writes — don't index speculatively.
-- **Soft deletes vs hard deletes** decided per-entity, with GDPR erasure requirements in mind.
-- **Data retention policy:** logs, events, and audit tables grow forever unless you decide otherwise (partitioning by date makes dropping old data trivial).
+**How it fails.** Old flags accumulate until nobody knows which combinations work. Delete them.
 
----
+### Logs, measurements, traces and errors
 
-## 8. Async & Background Work
+Write structured logs to standard output, each with a request identifier carried to every downstream call. Never log passwords, tokens or unnecessary personal data.
 
-- **Never do slow work in the request path:** emails, PDFs, video processing, third-party syncs → queue (Celery/ARQ/SQS consumer) and return `202 Accepted` with a status-check mechanism.
-- **At-least-once delivery is the default** → consumers must be **idempotent** (processing the same message twice must be safe).
-- **Outbox pattern:** to atomically "update DB + publish event", write the event to an outbox table in the same transaction, and a relay publishes it. Solves the dual-write problem.
-- **Scheduled jobs:** with distributed locking (Redis lock / K8s CronJob with concurrency policy) so two replicas don't both run the nightly job.
-- **Monitor queue depth and consumer lag** — a silently growing queue is an outage in progress.
+For each service measure request rate, errors and duration. Look at the slow percentiles, not only the average. For each resource, such as a pool or disk, look at how full it is, whether work is waiting and errors. Also watch a few business numbers, such as orders per minute.
 
----
+OpenTelemetry traces follow one request across services. An error tracker groups exceptions and shows which release began them.
 
-## 9. Performance & Scaling
+**What it costs.** Storage and money, which grow fast. Sample traces and set how long data is kept.
 
-- **Load test before launch** (k6, Locust): find the breaking point on purpose, in staging, not by surprise, in prod. Test realistic scenarios, not just one endpoint.
-- **Know your numbers:** expected RPS, p99 latency target, payload sizes. "Fast" isn't a requirement; "p99 < 300ms at 500 RPS" is.
-- **Horizontal scaling readiness:** stateless services (§3) + HPA on CPU/memory or custom metrics (queue depth, RPS).
-- **Caching:** see `caching.md` — but measure before caching; premature caching adds invalidation bugs for no win.
-- **CDN for static assets**, compression (gzip/brotli) for responses, HTTP keep-alive / connection reuse for outbound calls.
-- **Profile before optimizing:** py-spy for CPU, tracing for I/O waits. Optimizing the wrong thing is the most common performance work.
+**How it fails.** Measurements labelled with user identifiers multiply until the metrics system falls over.
 
----
+### Health and shutdown
 
-## 10. CI/CD & Release Engineering
+A liveness check asks whether the process is stuck and should be restarted. A readiness check asks whether it can take traffic now.
 
-- **CI on every commit:** lint (ruff), type-check (mypy), tests, security scan, build image. Green pipeline = deployable artifact.
-- **Testing pyramid:** many fast unit tests, fewer integration tests (real Postgres/Redis via testcontainers), a handful of E2E smoke tests. Test the failure paths — what your service does when the DB is down is *behavior you shipped*, tested or not.
-- **Immutable, tagged images:** deploy `myapp:sha-abc123`, never `:latest` — you must know exactly what's running and be able to redeploy it.
-- **Rollback in one command, rehearsed.** The deploy isn't done when the pipeline is green; it's done when you know you can undo it.
-- **Small, frequent deploys** beat big-bang releases: smaller blast radius, easier bisection.
-- **Post-deploy verification:** automated smoke tests + watching error rate/latency dashboards for the first minutes (or automated canary analysis).
+Do not make liveness depend on the database. If the database blips, every copy restarts at once and makes it worse.
 
----
+On the termination signal, stop taking new requests, finish current ones within a deadline, close connections and exit. Keep nothing important in memory or on local disk.
 
-## 11. Alerting & Incident Response
+### Reliability
 
-- **Alert on symptoms, not causes:** page on "error rate > 2%" and "p99 > 1s" (user pain), not "CPU > 80%" (maybe fine). Cause-based signals belong on dashboards, not pagers.
-- **Every alert must be actionable** — an alert nobody acts on trains people to ignore alerts (alert fatigue kills real incidents).
-- **SLOs and error budgets:** define target reliability (e.g., 99.9% success rate), alert on budget burn rate. This converts "is it reliable enough?" into a number.
-- **Runbooks:** for each alert, a doc: what it means, how to diagnose, how to mitigate. 3 AM you is much dumber than 2 PM you.
-- **Blameless postmortems** for real incidents: timeline, root cause(s), action items. The goal is a system that can't fail the same way twice.
+Give every network call a time limit: database, cache, queue and other services. One call without a limit can tie up every worker.
 
----
+Retry only temporary failures of operations that are safe to repeat, with growing random delays and a cap. Accept an idempotency key on anything that creates or charges.
 
-## 12. Containerization & Runtime Hygiene
+A circuit breaker stops calling a failing dependency for a while. Separate pools keep one slow dependency from consuming everything. Bounded queues and early refusal protect you under overload. Messages that keep failing go to a dead letter queue.
 
-- **Small, secure images:** multi-stage builds, slim base images, non-root user, `.dockerignore`, pinned dependency versions (lock files).
-- **Resource requests & limits** on every pod — without requests, scheduling is a lottery; without limits, one leaky service OOMs its neighbors.
-- **Right worker model:** for K8s, 1 worker per pod + HPA scales cleaner than many workers per pod (scheduler visibility, granular scaling).
-- **Log to stdout/stderr** — the platform collects; the app never manages log files.
-- **Time in UTC everywhere**, timezone conversion only at display.
+Decide what each failure looks like to the user. Without recommendations, show popular items. Without the cache, be slower. Without payments, say so and do not pretend.
 
----
+**How it fails.** The fallback path has never run, and it has its own bug.
 
-## 13. The Often-Forgotten
+### Security
 
-- **Cost awareness:** tag resources, set billing alerts, right-size instances. Unbounded log retention and forgotten dev environments are classic money leaks.
-- **Compliance & privacy:** what PII do you store, where, why, for how long, and can you delete it on request (GDPR/DPDP)? Answer *before* launch.
-- **Documentation:** architecture overview, ADRs (decision records — *why* you chose X), onboarding guide, runbooks. The system must be operable by someone who didn't write it.
-- **Dependency ownership:** every third-party API you call — know its rate limits, SLA, failure behavior, and your fallback.
-- **Single points of failure inventory:** walk the architecture and ask "what if this exact box/service/AZ dies?" for each component. Multi-AZ for anything stateful.
-- **Chaos-lite:** you don't need Netflix's chaos monkey, but killing a pod in staging and watching what happens is free and eye-opening.
+Verify identity, then check permission for the specific record on every request. Validate input by type and length. Use parameterised queries. Limit request rates. Encrypt connections. Scan dependencies. Give the database user and the running service only the rights they need. Keep a record of sensitive actions.
 
----
+### Interface contracts
 
-## The Priority Order (if starting from zero)
+Decide how you will version before outside users depend on you. Return errors in one shape, with a code, a plain message and the trace identifier. Use status codes correctly, because clients decide whether to retry from them. Paginate every list from the start, preferably with a cursor. Keep the generated documentation accurate. Say how you will announce removals.
 
-Not everything above is day-one. A sane sequence:
+### Data
 
-1. **Config from env + secrets out of git** (an hour, prevents catastrophe)
-2. **Structured logging + error tracking (Sentry)** (you're blind without it)
-3. **Health checks + graceful shutdown** (makes deploys safe)
-4. **Timeouts on all I/O** (prevents the most common cascade failure)
-5. **Migrations in pipeline + tested backups** (protects the data)
-6. **Metrics + dashboards + 2-3 symptom alerts** (error rate, latency)
-7. **CI with tests + one-command rollback**
-8. **Rate limiting + input validation + authz checks on every endpoint**
-9. **Tracing** (when service count > 1 or debugging gets hard)
-10. Everything else, driven by actual incidents and load
+Keep schema changes as versioned files, run by the deployment. During a rolling release, old and new code run together, so change in steps: add the new column, write both, fill old rows, read the new one, then remove the old. This is expand and contract.
 
-**The meta-principle:** production readiness isn't a feature you add — it's the assumption that *every* component will fail, *every* deploy might be bad, and *every* input might be hostile, baked into every layer. The checklist above is just that assumption, enumerated.
+```sql
+ALTER TABLE users ADD COLUMN display_name text;
+```
+
+This adds an optional column that old code simply ignores. Renaming an existing column in one step would break it.
+
+Some changes lock large tables. Build indexes without blocking where the database allows, and set a lock time limit.
+
+Size connection pools against the database limit. Know two numbers: how much data you may lose, called the recovery point objective, and how long recovery may take, the recovery time objective. Restore a backup on a schedule to prove both.
+
+Watch for one query per row, index what hot queries filter on, and decide how long to keep growing tables.
+
+**How it fails.** Replication is mistaken for backup, and a mistaken delete reaches every copy.
+
+### Background work
+
+Do not make users wait for email, documents or video. Queue it and answer "accepted" with a way to check. Expect messages more than once. Publish events through an outbox. Make sure scheduled jobs do not run once per replica. Alert when the oldest waiting message gets old.
+
+### Performance
+
+State targets as numbers, such as ninety nine percent of requests under three hundred milliseconds at five hundred a second. Load test until it breaks, in a safe environment, to learn what gives way first. Measure before optimising or caching.
+
+### Delivery
+
+Each change runs lint, type checks, tests and security scans, and produces one tagged image. Deploy that exact tag, never "latest." Use many fast tests, fewer tests against a real database and a few end to end checks. Test failure paths too.
+
+Release small changes often, to a small share of traffic first, watch errors and latency, and keep a rehearsed one step rollback. Remember that rolling back code does not roll back data.
+
+### Alerts and incidents
+
+Page on what users feel, such as errors and slowness, not on high processor use alone. Every page needs an action and a runbook.
+
+A service level objective is a target such as ninety nine point nine percent success over a month. The allowed failure, about forty three minutes of total outage in thirty days, is the error budget. Alert when it is being spent too fast.
+
+After a real incident, write what happened and what will change, without blaming people.
+
+### Runtime and the forgotten
+
+Set resource requests and limits. Keep times in universal time and convert for display. Set billing alerts. Know each outside provider's limits and what you do when it is down. Write down why decisions were made. Ask what happens if each part, or a whole zone, disappears.
+
+### What to do first
+
+Pause here. You have one week. What comes first?
+
+Secrets and settings out of the code. Then logs and error tracking, so you can see. Then health checks and clean shutdown. Then time limits everywhere. Then migrations in the pipeline and a restored backup. Then a few measurements and alerts, tests with rollback, and rate limits with permission checks. Tracing and the rest follow as real problems appear.
+
+Permission checks move to the front the moment strangers' data is involved.
+
+### Before launch
+
+Write a short review that answers a few questions. What are the targets for availability and speed? What is the expected load, and what breaks first? What happens when each dependency is down? How do we roll back? Who is paged, and what do they do? What personal data is held, and can it be deleted?
+
+If a question has no answer, that is a finding. Decide whether to fix it now or accept it openly.
+
+### Single points of failure
+
+Draw the parts and, for each, ask what happens if it stops. Databases, load balancers, queues, a single zone, an outside provider, and also one person who alone knows how to deploy. Run anything stateful across zones, and document what only one person knows.
+
+Try it. Kill a pod in a test environment and watch. It costs almost nothing and often finds a missing readiness check or a lost job.
+
+### Cost
+
+Cost is an operational property too. Label resources by owner, set alerts on spending, shorten log retention and remove forgotten environments. For model calls, track spend for each request and customer, with a hard limit, because a loop can be expensive very quickly.
+
+## In the real world
+
+Google's book on running production systems names four signals for a user facing service: latency, traffic, errors and saturation. It advises paging mainly on symptoms and only when a person can act.
+
+Follow a bad release. It goes to five percent of traffic. Errors rise, an alert fires and points to a runbook. The engineer rolls back in one step. The error tracker names the release and the line. Total harm is a few minutes for a few users.
+
+## Questions to sit with
+
+One. A slow third party takes your whole service down.
+
+Answer: No time limit and a shared pool. Add limits, isolate that pool, break the circuit and degrade the feature.
+
+Two. Every pod restarts during a database hiccup.
+
+Answer: Liveness depends on the database. Move that to readiness or remove it.
+
+Three. A release added a required column and old pods failed.
+
+Answer: The change was not backward compatible. Add it as optional, fill it, then require it.
+
+Four. You get forty alerts a night and ignore them.
+
+Answer: Delete or demote those without an action. Alert on user symptoms and budget use.
+
+Five. Your backups have never been restored.
+
+Answer: You do not know that you have backups. Restore one and time it.
+
+Six. An interviewer asks what differs for an agent service.
+
+Answer: Long slow calls, cost per request, limits on steps and spending, saved run state, and measuring answer quality as well as errors.
+
+Seven. Can you skip tracing for one service?
+
+Answer: Often yes at first, though it still helps see where time goes. Add it when calls cross services.
+
+## Practice
+
+**Task one, forty five minutes.** Score one of your services against each heading above as done, partial or missing. **Pass:** evidence for each "done," and three gaps ranked by harm. **Fail:** ticks from memory.
+
+**Task two, thirty minutes.** Make a dependency slow in a local setup and watch. **Pass:** you show the time limit and fallback working. **Fail:** you read the code instead.
+
+**Task three, thirty minutes.** Rehearse a rollback and a database restore. **Pass:** you record how long each took. **Fail:** you describe how you would.
+
+## Related docs
+
+- [Stateless design](compute/stateless_design.md)
+- [Backpressure and load shedding](requests/backpressure_load_shedding.md)
+- [Caching](caching.md)
+- [Idempotency and retries](data/idempotency_retries.md)
+- [Infrastructure security](security/infrastructure_security.md)
+- [Web and API attacks](security/web_api_attacks.md)
+
+## Sources
+
+- [Monitoring distributed systems, Google](https://sre.google/sre-book/monitoring-distributed-systems/)
