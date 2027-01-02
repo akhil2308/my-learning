@@ -141,6 +141,8 @@ The other family splits keys by range, such as names from A to F, with a directo
 
 **How it fails.** Keys that only increase, such as timestamps, all pile onto the last range.
 
+Two places you may meet these by name. Load balancers such as Envoy offer a ring hash policy and one called Maglev, so that the same key keeps reaching the same warm server. Databases and sharding layers such as HBase, TiKV and Vitess use explicit ranges or mappings, which lets an operator split a hot shard on purpose.
+
 ### The hot key
 
 Pause here. Your ring is perfectly even, and one server is still melting. Why? Consistent hashing balances the number of keys, not the traffic per key. For a very popular item, you can keep copies under several slightly different names and read from a random one, or hold it in a small cache in the application itself. Both make updating it harder.

@@ -114,6 +114,8 @@ An event states something that happened, such as "order placed." A command asks 
 
 A thin event carries only an identifier, and readers call back for details, which ties them to the writer again. A fuller event carries what readers need, at the price of size and careful versioning. Events are a public interface, so add optional fields, and never change the meaning of an old one. A schema registry enforces that.
 
+The main price of events is that services are briefly out of step with one another, which is eventual consistency, so screens and downstream jobs must tolerate it.
+
 Publishing safely needs care. If you save to the database and then separately publish, a crash in between loses the event. The outbox pattern writes the event into a database table within the same transaction, and a separate process publishes it from there.
 
 **How it fails.** Nobody can see the whole flow any more, so carry a trace identifier on every event. Your OpenTelemetry work helps here.

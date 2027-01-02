@@ -143,6 +143,10 @@ Application merge means your own rule decides, such as combining two shopping ca
 
 To order events without trusting wall clocks, systems use logical clocks, which count events and not seconds. Spanner takes another road with a service called TrueTime, which reports the time together with how uncertain it is.
 
+### Where each model lives in your stack
+
+Reads and writes on a single Postgres primary see committed data at once, while its asynchronous replicas are eventual. A Redis cache is eventual too, and its window is the expiry time or the delay in deleting stale entries. Kafka keeps order only inside one partition. Spanner and CockroachDB offer strong guarantees across machines, and you pay for them in latency.
+
 ## In the real world
 
 Amazon's paper on Dynamo describes merging shopping carts when versions conflict. An item added to a cart is never lost, but the paper admits that a deleted item can come back. The team chose that, because losing an addition was worse for the business. The same paper gives three copies, with two for reads and two for writes, as a common setting.

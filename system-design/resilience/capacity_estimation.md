@@ -130,6 +130,8 @@ Writing the answers needs about two servers. Reading the inputs needs about four
 
 The strongest lever after that is prefix caching, where the server reuses its work for the part of the input it has already seen. Agents resend the same history on every turn. If seventy percent of input tokens are reused, the reading work falls to about thirty six thousand tokens a second. Then writing becomes the limit, and you need closer to three servers in total. Plan with the uncached number, and reduce once you have measured the reuse.
 
+Two more terms decide which limit matters to users. Time to first token is how long before the answer starts, and it is driven by reading and queueing. Time per output token is how fast the words then stream, and it is driven by writing and by how many requests are batched together. Set a target for each, say under two seconds for the first token and under fifty milliseconds for each one after. Bigger batches raise total throughput but slow each stream. So the figure to watch is goodput, the throughput that still meets both targets.
+
 **When to pick it.** Whenever you host your own model.
 
 **What it costs.** These machines are expensive, so a wrong guess is too.

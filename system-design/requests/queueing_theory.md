@@ -147,6 +147,8 @@ The first defence is to fan out less, and to run what remains in parallel, so th
 
 Pause here. Why wait before sending the second copy? Because sending both at once doubles your load. Waiting means only the slowest few percent get a duplicate.
 
+Also attack the causes of slow outliers directly: garbage collection pauses, cold caches, opening new connections, noisy neighbours on a shared machine, and the one query with no index. A common cap is to hedge no more than about five percent of requests.
+
 **When to pick it.** Hedging suits reads that are safe to repeat and that have replicas.
 
 **What it costs.** A few percent of extra load, and code to cancel the loser.
