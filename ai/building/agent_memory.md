@@ -32,7 +32,7 @@ Working memory is what's on the doctor's desk during your appointment. Thread me
 
 Where it breaks: a doctor can tell an old note from a new one and ignore junk. The model treats everything in its prompt as real and current, so that judgment has to happen before it reads.
 
-The diagram shows the three layers: working memory is the context window, thread memory is one persisted conversation, and long-term memory spans threads.
+There are three layers: working memory is the context window, thread memory is one persisted conversation, and long-term memory spans threads.
 
 ```
 Working memory     = the current context window (this turn's transcript + state)

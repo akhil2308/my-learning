@@ -1,4 +1,4 @@
-# AWQ & GPTQ: Shrinking Models After Training, and How QAT and QAD Differ
+# AWQ and GPTQ: Shrinking Models After Training, and How QAT and QAD Differ
 
 *Two different stages of a model's life: compress a finished model, or train it to be small.*
 
@@ -8,7 +8,7 @@ A large language model is mostly a giant pile of numbers, and each number is nor
 
 ## Why it matters: the problem
 
-You want to run a 70B open-weight model on your own GPUs for an internal agent, because sending every request to an API is getting expensive. At 16-bit, 70 billion parameters at two bytes each is about 140 gigabytes of weights alone, before the KV cache. That means at least two 80 gigabyte GPUs just to load it. At 4-bit, it is about 35 gigabytes and fits on one card with room left for requests.
+You want to run a 70 billion open-weight model on your own GPUs for an internal agent, because sending every request to an API is getting expensive. At 16-bit, 70 billion parameters at two bytes each is about 140 gigabytes of weights alone, before the KV cache. That means at least two 80 gigabyte GPUs just to load it. At 4-bit, it is about 35 gigabytes and fits on one card with room left for requests.
 
 So quantization is often the difference between "we can self-host this" and "we can't". In practice, most people downloading a model to run locally, or serving one with vLLM or a similar engine, pick an AWQ or GPTQ version from a model hub. QAT and QAD show up mostly in releases from the labs themselves, for example "QAT" checkpoints built for phones and small devices.
 
@@ -74,13 +74,7 @@ Putting the two families next to each other. PTQ methods like AWQ and GPTQ happe
 
 Quick reference:
 
-| Feature | **AWQ / GPTQ** (PTQ) | **QAT / QAD** |
-| :--- | :--- | :--- |
-| **When it happens** | **After** the model is fully trained. | **During** a training/fine-tuning phase. |
-| **Cost to do it** | **Cheap.** Minutes to a few hours on 1 GPU, depending on model size. | **Expensive.** A real training run (hours/days on many GPUs). |
-| **Data needed** | Little: a small "calibration" set. | **Substantial** training data, though usually far less than pretraining. |
-| **Accuracy** | Good (roughly 98–99% of original at 4-bit, task-dependent). | **Best** (near-lossless in many cases). |
-| **Who does it?** | **Users** (you, me, and people deploying models). | **Creators** (Meta, Google and other labs). |
+The two families differ in six ways. AWQ and GPTQ, which are post-training quantization, happen after the model is fully trained, while QAT and QAD happen during a training or fine-tuning phase. The first is cheap, minutes to a few hours on one GPU depending on model size, and the second is a real training run of hours or days on many GPUs. The first needs only a small calibration set, and the second needs substantial training data, though usually far less than pretraining. Accuracy is good for the first, roughly 98 to 99 percent of the original at 4 bits depending on the task, and best for the second, near lossless in many cases. The first is done by users, meaning people who deploy models, and the second by model creators such as Meta, Google and other labs.
 
 ## Opinions worth having
 
@@ -92,7 +86,7 @@ Quick reference:
 
 Forty-five minutes, pass or fail. You need only Python and NumPy on your laptop, no GPU. You will build a toy version of the core AWQ idea and watch it work, then watch it break when the calibration data is wrong. Write every prediction in a file called `quant_lab.md` before you run anything.
 
-1. **Memory math, 10 minutes.** Without a calculator first, write down the weights-only memory for a 7B and a 70B model at 16, 8 and 4 bits. Then check your numbers against the doc's 140 gigabytes and 35 gigabytes for 70B. Finally, open a model hub page for a 4-bit AWQ or GPTQ version of a 7B model and note its file size. If it is bigger than your estimate, write one sentence on where you think the extra comes from.
+1. **Memory math, 10 minutes.** Without a calculator first, write down the weights-only memory for a 7 billion and a 70 billion model at 16, 8 and 4 bits. Then check your numbers against the doc's 140 gigabytes and 35 gigabytes for 70 billion. Finally, open a model hub page for a 4-bit AWQ or GPTQ version of a 7 billion model and note its file size. If it is bigger than your estimate, write one sentence on where you think the extra comes from.
 2. **Round-to-nearest versus activation-aware, 20 minutes.** Make a random weight matrix of 1024 rows by 4096 columns, and a batch of 256 activation rows where about 1 percent of the input channels are multiplied by 20, so they play the salient channels. Quantize the weights to 4 bits with plain round-to-nearest, in groups of 128 with one scale per group, and measure the relative error of the layer's output, the activations times the weights. Then do the AWQ trick: multiply the salient weight columns by a scale `s` before quantizing, and divide by `s` afterwards. Sweep `s` over 1, 1.5, 2, 4 and 8. Predict the shape of the curve first: does error keep falling as `s` grows, or is there a sweet spot?
 3. **Wrong calibration, 15 minutes.** Keep the scales you picked using the first activation batch, but now test on a second batch whose large channels are a different random 1 percent. This is the "calibrated on generic English, served Hindi support chats" situation from the doc. Predict whether the gain survives, then measure.
 
@@ -102,7 +96,7 @@ Forty-five minutes, pass or fail. You need only Python and NumPy on your laptop,
 
 ## Self-check (5 questions, answers at bottom)
 
-1. Why does a 70B model need at least two 80 gigabyte GPUs at 16 bits but fit on one card at 4 bits?
+1. Why does a 70 billion model need at least two 80 gigabyte GPUs at 16 bits but fit on one card at 4 bits?
 2. AWQ finds roughly 1 percent of salient weights. What does it actually do with them, and why not simply keep them at high precision?
 3. How does GPTQ keep a layer's output close to the original, and what is the Hessian approximation for?
 4. In quantization-aware training, what is fake quantization, and why is the straight-through estimator needed?

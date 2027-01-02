@@ -1,4 +1,4 @@
-# Context Windows & Long Context
+# Context Windows and Long Context
 
 *Advertised context is not effective context.*
 
@@ -95,11 +95,15 @@ Sixty minutes, pass or fail. You need an API key for a cheap, small model, and a
 
 <details><summary>Answers</summary>
 
-1. Everything in one request, input and output together: the system prompt, history, retrieved documents, tool results and what the model writes. Over the limit, your stack either errors or silently truncates. Silent truncation causes the weirdest bugs, because the model never saw what was cut.
-2. At the start or the end, never in the middle. Accuracy by position makes a U shape, good at the edges and worse in the middle.
-3. Performance drops as context grows, even when the extra tokens are relevant, because attention gets diluted and near-matches distract. A needle test hides one fact in clean filler, which is far easier than reasoning over several facts among plausible distractions.
-4. The API is stateless, so every turn re-sends and re-bills the whole conversation so far. Turn twenty pays for all twenty turns, and adding those up grows roughly with the square of the turn count, unless you cache or compact.
-5. Any three of these: curate retrieval to the top few chunks instead of whole documents; truncate or summarize tool outputs before they enter the transcript; compact older turns into a summary with a structured block of IDs, numbers and decisions; lay out a stable prefix for prompt caching; and hand subtasks to sub-agents with fresh windows that return only distilled results.
+Everything in one request, input and output together: the system prompt, history, retrieved documents, tool results and what the model writes. Over the limit, your stack either errors or silently truncates. Silent truncation causes the weirdest bugs, because the model never saw what was cut.
+
+At the start or the end, never in the middle. Accuracy by position makes a U shape, good at the edges and worse in the middle.
+
+Performance drops as context grows, even when the extra tokens are relevant, because attention gets diluted and near-matches distract. A needle test hides one fact in clean filler, which is far easier than reasoning over several facts among plausible distractions.
+
+The API is stateless, so every turn re-sends and re-bills the whole conversation so far. Turn twenty pays for all twenty turns, and adding those up grows roughly with the square of the turn count, unless you cache or compact.
+
+Any three of these: curate retrieval to the top few chunks instead of whole documents; truncate or summarize tool outputs before they enter the transcript; compact older turns into a summary with a structured block of IDs, numbers and decisions; lay out a stable prefix for prompt caching; and hand subtasks to sub-agents with fresh windows that return only distilled results.
 
 </details>
 

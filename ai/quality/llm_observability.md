@@ -8,7 +8,7 @@ Normal monitoring tells you when a request was slow or crashed. AI features add 
 
 ## Why it matters: the problem
 
-Imagine it's 2 a.m. and nothing is paging. Your FastAPI service is green: p99 latency is fine, error rate is zero, every pod is healthy in Kubernetes. Meanwhile your LangGraph research agent has been telling users for six hours that a product is out of stock, because a retrieval step started pulling an old inventory snapshot. Every request was a 200. Classic observability, covered in [productionizing](../../system-design/productionizing.md) section 2, was never built to notice this.
+Imagine it's 2 a.m. and nothing is paging. Your FastAPI service is green: p ninety nine latency is fine, error rate is zero, every pod is healthy in Kubernetes. Meanwhile your LangGraph research agent has been telling users for six hours that a product is out of stock, because a retrieval step started pulling an old inventory snapshot. Every request was a 200. Classic observability, covered in [productionizing](../../system-design/productionizing.md) section 2, was never built to notice this.
 
 The morning brings a second surprise: the bill. One agent got stuck in a loop retrying a failing tool call and burned through a week's token budget overnight.
 
@@ -22,15 +22,9 @@ A user asks your supervisor agent a question. A trace starts, tagged with a trac
 
 The supervisor hands off to a researcher node. That node runs a retrieval, logged with the query, the IDs of the top k chunks and their scores, and then another LLM call. Then an executor node makes three tool calls, each logged with the tool name, the arguments, the latency and any error. The trace ID is propagated into every one of those downstream tool calls, the agent version of correlation IDs. Finally the answer goes back to the user, and if the user later clicks thumbs-down, that feedback attaches to the same trace.
 
-Here is that tree as a sketch. The task sits at the root, with one branch per node, and each branch shows what gets recorded.
+Picture that tree. The task sits at the root, with one branch per node, and each branch shows what gets recorded.
 
-```
-task (trace_id, user, agent, version)
-├─ node: supervisor  → llm_call (model, prompt_v, tokens in/out, TTFT, cost)
-├─ node: researcher  → retrieval (query, top-k ids, scores) → llm_call
-├─ node: executor    → tool_call (name, args, latency, error) × 3
-└─ final answer (+ eventual user feedback)
-```
+The supervisor node records a model call with its model, prompt version, tokens in and out, time to first token and cost. The researcher node records a retrieval, with the query, the top results and their scores, followed by a model call. The executor node records each tool call with its name, arguments, latency and error. The last branch holds the final answer and, eventually, the user's feedback. The root carries the trace identifier, user, agent and version.
 
 The key idea is that the trace contains the payloads, the actual prompts and completions. When someone asks "why did it answer that?", you can open the trace and see exactly what was in the context.
 
@@ -107,13 +101,7 @@ When schema failures appear sporadically, cluster the failing inputs. They almos
 
 Quick reference:
 
-| Symptom | First look |
-|---|---|
-| "Agent did something weird" | Full trace: which node, which prompt version, what was in context (usually: polluted context/tool dump) |
-| Quality dropped, nothing deployed | Provider model change → diff eval scores by model snapshot; check prompt-cache hit collapse |
-| Cost spike | Attribution metric → runaway loop (iterations/task), transcript growth, cache-hit drop |
-| Latency spike | TTFT vs TPOT split → prefill/queueing vs decode contention ([inference internals](../inference/inference_internals.md)) |
-| Sporadic schema failures | Cluster the failing inputs — they share a trait (length, language, an edge case) → new eval slice |
+If the agent did something weird, open the full trace and check which node ran, which prompt version and what was in the context; usually the context was polluted by a tool dump. If quality dropped and nothing was deployed, suspect a provider model change, so compare evaluation scores by model snapshot and check whether prompt cache hits collapsed. For a cost spike, use your attribution metric to find a runaway loop, transcript growth or a cache hit drop. For a latency spike, split time to first token from time per output token, which separates prefill and queueing from decode contention, as covered in [inference internals](../inference/inference_internals.md). For sporadic schema failures, cluster the failing inputs, because they usually share a trait such as length, language or an edge case, and that becomes a new evaluation slice.
 
 ### Alerting
 

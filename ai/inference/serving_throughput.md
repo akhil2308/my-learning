@@ -1,4 +1,4 @@
-# LLM Serving & Throughput: vLLM, Batching, Speculative Decoding
+# LLM Serving and Throughput: vLLM, Batching, Speculative Decoding
 
 *How inference servers turn the raw mechanics of prefill, decode and the KV cache into high-throughput services.*
 
@@ -10,7 +10,7 @@ A GPU serving a language model wastes most of its power if it handles one reques
 
 ## Why it matters: the problem
 
-Say you deploy an open model on a Kubernetes pod with one big GPU, behind a FastAPI gateway. A naive server takes eight requests, runs them together, and waits until all eight finish before starting the next group. One request asks for a two-thousand-token essay, the other seven want one-line answers. The seven finish quickly and then sit there, holding their slots, until the essay is done. Meanwhile new requests pile up in the queue. Your GPU dashboard says the card is busy, yet throughput is terrible and the p99 latency is awful.
+Say you deploy an open model on a Kubernetes pod with one big GPU, behind a FastAPI gateway. A naive server takes eight requests, runs them together, and waits until all eight finish before starting the next group. One request asks for a two-thousand-token essay, the other seven want one-line answers. The seven finish quickly and then sit there, holding their slots, until the essay is done. Meanwhile new requests pile up in the queue. Your GPU dashboard says the card is busy, yet throughput is terrible and the p ninety nine latency is awful.
 
 The fix is not a bigger GPU. It is a smarter scheduler and a smarter memory allocator. That is what modern serving stacks are, and it is why the same hardware can serve many times more traffic under vLLM than under a naive loop.
 
@@ -86,7 +86,7 @@ Goodput    requests meeting BOTH TTFT & TPOT SLOs — the honest metric
 + KV cache utilization, queue depth, preemption/eviction rate
 ```
 
-Read it line by line. Time to first token, or TTFT, covers prefill plus any queueing, and you track its median and p99. Time per output token, or TPOT, also called inter-token latency or ITL, tells you about decode health. Throughput is tokens per second for the whole system, the capacity number. **Goodput is the number of requests that meet both your TTFT and TPOT service-level objectives**, and it is the honest metric. On top of those, watch KV cache utilization, queue depth, and the preemption or eviction rate.
+Read it line by line. Time to first token, or TTFT, covers prefill plus any queueing, and you track its median and p ninety nine. Time per output token, or TPOT, also called inter-token latency or ITL, tells you about decode health. Throughput is tokens per second for the whole system, the capacity number. **Goodput is the number of requests that meet both your TTFT and TPOT service-level objectives**, and it is the honest metric. On top of those, watch KV cache utilization, queue depth, and the preemption or eviction rate.
 
 Chasing raw tokens per second alone produces giant batches that violate latency targets. Set the service-level objectives first, then maximize goodput.
 
@@ -108,11 +108,11 @@ Imagine it is 2 a.m. and users report that streaming answers freeze for a second
 
 Fifty minutes, pass or fail. You don't need a GPU for this one. First you build a toy scheduler in plain Python, then you measure a real streaming endpoint. Write your predictions down before you run anything.
 
-1. **Tour bus versus city bus, 20 minutes.** Write a small simulator with eight batch slots. Generate 200 requests that arrive over time, where most want 20 to 50 output tokens and about one in ten wants 1,000 or more. On every simulated step, each active sequence emits one token. Implement static batching, which fills eight slots and waits until all of them finish, and continuous batching, which refills a slot on the very step it frees up. Before running, predict how much higher continuous batching's tokens per step will be, and what happens to the p99 completion time of the short requests. Then record total steps, average tokens per step, and p50 and p99 request latency in steps, for both schedulers.
-2. **Measure TTFT and TPOT, 20 minutes.** Pick a streaming endpoint: Ollama with a small model on your Mac, or any hosted API that streams. Send 20 requests with a short prompt, then 20 with a long prompt of a few thousand tokens. Put a unique number at the start of each long prompt, so a prefix cache can't hide the prefill work. Timestamp the first token and every later token with `time.perf_counter`. Predict first which metric the long prompt moves the most: time to first token, or time per output token. Then compute p50 and p99 of each.
+1. **Tour bus versus city bus, 20 minutes.** Write a small simulator with eight batch slots. Generate 200 requests that arrive over time, where most want 20 to 50 output tokens and about one in ten wants 1,000 or more. On every simulated step, each active sequence emits one token. Implement static batching, which fills eight slots and waits until all of them finish, and continuous batching, which refills a slot on the very step it frees up. Before running, predict how much higher continuous batching's tokens per step will be, and what happens to the p ninety nine completion time of the short requests. Then record total steps, average tokens per step, and p fifty and p ninety nine request latency in steps, for both schedulers.
+2. **Measure TTFT and TPOT, 20 minutes.** Pick a streaming endpoint: Ollama with a small model on your Mac, or any hosted API that streams. Send 20 requests with a short prompt, then 20 with a long prompt of a few thousand tokens. Put a unique number at the start of each long prompt, so a prefix cache can't hide the prefill work. Timestamp the first token and every later token with `time.perf_counter`. Predict first which metric the long prompt moves the most: time to first token, or time per output token. Then compute p fifty and p ninety nine of each.
 3. **Goodput, 10 minutes.** Set two service-level objectives yourself, for example time to first token under one second and time per output token under 50 milliseconds. Compute goodput for both runs, meaning the fraction of requests that met both targets. Finish with one paragraph: if goodput collapsed only on long prompts in production, which technique from this doc would you reach for first, and why.
 
-**Pass:** the simulator's numbers, saved in a `serving_lab.md` file, show continuous batching with more tokens per step than static batching and a lower p99 for short requests. Your written prediction about which metric the long prompt moves was made before measuring, and is checked against the data. Goodput is computed for both runs, with your targets stated. The final paragraph names a specific technique, such as chunked prefill or disaggregated prefill, and ties it to the prefill-versus-decode interference it fixes.
+**Pass:** the simulator's numbers, saved in a `serving_lab.md` file, show continuous batching with more tokens per step than static batching and a lower p ninety nine for short requests. Your written prediction about which metric the long prompt moves was made before measuring, and is checked against the data. Goodput is computed for both runs, with your targets stated. The final paragraph names a specific technique, such as chunked prefill or disaggregated prefill, and ties it to the prefill-versus-decode interference it fixes.
 
 **Fail:** any prediction written after the run, a report that gives only tokens per second with no latency percentiles, or a final paragraph that says "get a bigger GPU."
 

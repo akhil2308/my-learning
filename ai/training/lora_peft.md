@@ -1,4 +1,4 @@
-# LoRA & PEFT: Parameter-Efficient Fine-Tuning
+# LoRA and PEFT: Parameter-Efficient Fine-Tuning
 
 *Companion to [the fine-tuning guide](../llm-fine-tuning.md). That one is the pipeline; this one is the mechanism and the decisions.*
 
@@ -8,7 +8,7 @@ Fine-tuning means training a working model a bit more on your own examples so it
 
 ## Why it matters: the problem
 
-Your agent platform has five enterprise customers who each want their house style and ticket format. Full fine-tuning a 70B model updates all seventy billion weights, and the optimizer keeps extra state for each, adding up to hundreds of gigabytes and a GPU cluster per run. Then you serve five separate 70B copies.
+Your agent platform has five enterprise customers who each want their house style and ticket format. Full fine-tuning a 70 billion model updates all seventy billion weights, and the optimizer keeps extra state for each, adding up to hundreds of gigabytes and a GPU cluster per run. Then you serve five separate 70 billion copies.
 
 With LoRA, each customer's customization is a small file, tens to a few hundred megabytes, and one shared base model serves them all. That is the difference between a project that never gets budget and one that ships. It is used for style and format adaptation, distilling expensive prompted workflows into cheap models, and per-tenant customization.
 
@@ -26,7 +26,7 @@ In words: the effective weight is the frozen original plus a scaled product of B
 
 In a training run you freeze the base, attach A and B to chosen layers, and B starts at zero, so step one behaves exactly like the original. Only A and B get updated.
 
-- Trainable parameters drop roughly a hundred to a thousand times. A 70B LoRA is tens to a few hundred megabytes, depending on rank and target layers, not hundreds of gigabytes.
+- Trainable parameters drop roughly a hundred to a thousand times. A 70 billion LoRA is tens to a few hundred megabytes, depending on rank and target layers, not hundreds of gigabytes.
 - **Why it works:** task adaptation empirically lives in a low-dimensional subspace. You are steering a capable model, not teaching it from scratch, the same lesson as supervised fine-tuning in [the training pipeline](training_pipeline.md).
 - **Zero inference overhead if you merge:** W prime equals W plus B times A folds the adapter into the base weights.
 
@@ -54,7 +54,7 @@ Probably not. Check you are targeting all linear layers, then fix data quality. 
 
 For when the base model doesn't fit. The base is quantized to 4-bit in the NF4 format and frozen, LoRA adapters train in bf16, a 16-bit format, on top, and gradients flow through the quantized weights into the adapters. The paper also used double quantization and paged optimizers to save memory.
 
-Result: a 65 to 70B class model on a single 48 gigabyte GPU, which is how the paper did 65B, though 70B is tight. A 7 to 13B model fits a gaming card or an M-series Mac, where Metal Performance Shaders, or MPS, support exists and MLX is the smoother Apple path. Quality roughly matches 16-bit LoRA for most tasks. QLoRA plus [AWQ and GPTQ](../AWQ%20&%20GPTQ.md), inference-side quantization, are the two halves of "big models on small hardware".
+Result: a 65 to 70 billion class model on a single 48 gigabyte GPU, which is how the paper did 65 billion, though 70 billion is tight. A 7 to 13 billion model fits a gaming card or an M-series Mac, where Metal Performance Shaders, or MPS, support exists and MLX is the smoother Apple path. Quality roughly matches 16-bit LoRA for most tasks. QLoRA plus [AWQ and GPTQ](../AWQ%20&%20GPTQ.md), inference-side quantization, are the two halves of "big models on small hardware".
 
 ### Multi-adapter serving: the ops win
 
@@ -82,9 +82,11 @@ Failure modes: overfitting to training phrasing, silently training on garbage la
 
 Fifty-five minutes, pass or fail. You build LoRA from scratch in PyTorch on a toy problem, then check the real thing with the `peft` library on a small model. Everything runs on a laptop CPU or an M-series Mac. Write your predictions down first.
 
-1. **The parameter arithmetic, 10 minutes.** For one square weight matrix with d equal to 4,096, work out on paper how many numbers a full update has, and how many a LoRA update has at rank 8 and at rank 64. Predict the ratio for each. Then confirm the counts with three lines of Python.
-2. **LoRA by hand, 25 minutes.** Write a small module that wraps a frozen `nn.Linear` with two trainable matrices, A with a small random start and B starting at zero, scaled by alpha over r. First check that at step zero its output matches the frozen layer exactly. Then make a toy target: the same frozen layer plus a random rank-4 change. Train a rank-4 adapter and a rank-1 adapter to match the target on random inputs. Predict which one reaches near-zero loss and which one stalls. Finally, merge the rank-4 adapter into the weight, W plus the scaled B times A, and check the merged layer gives the same outputs as the unmerged one.
-3. **The real library, 20 minutes.** Load a small open model. Wrap it twice with `peft`: once targeting only the query and value projections, once targeting all linear layers, both at rank 16. Predict which has more trainable parameters, and by roughly how much, then call `print_trainable_parameters()` on each. Save one adapter with `save_pretrained` and compare its size on disk with the base model's.
+**The parameter arithmetic, 10 minutes.** For one square weight matrix with d equal to 4,096, work out on paper how many numbers a full update has, and how many a LoRA update has at rank 8 and at rank 64. Predict the ratio for each. Then confirm the counts with three lines of Python.
+
+**LoRA by hand, 25 minutes.** Write a small module that wraps a frozen `nn.Linear` with two trainable matrices, A with a small random start and B starting at zero, scaled by alpha over r. First check that at step zero its output matches the frozen layer exactly. Then make a toy target: the same frozen layer plus a random rank-4 change. Train a rank-4 adapter and a rank-1 adapter to match the target on random inputs. Predict which one reaches near-zero loss and which one stalls. Finally, merge the rank-4 adapter into the weight, W plus the scaled B times A, and check the merged layer gives the same outputs as the unmerged one.
+
+**The real library, 20 minutes.** Load a small open model. Wrap it twice with `peft`: once targeting only the query and value projections, once targeting all linear layers, both at rank 16. Predict which has more trainable parameters, and by roughly how much, then call `print_trainable_parameters` on each. Save one adapter with `save_pretrained` and compare its size on disk with the base model's.
 
 **Pass:** the paper arithmetic matches the code. The step-zero check passes with `torch.allclose`. The rank-4 adapter drives the loss close to zero while the rank-1 adapter stalls at a clearly higher floor, and you can say why in one sentence using the word "rank". The merged layer matches the unmerged one with `torch.allclose`. The two trainable-parameter counts and the adapter's size in megabytes are recorded in a `lora_lab.md` file, next to the base model's size.
 
@@ -102,11 +104,15 @@ Fifty-five minutes, pass or fail. You build LoRA from scratch in PyTorch on a to
 
 <details><summary>Answers</summary>
 
-1. It constrains each weight update to be low-rank, the product of two skinny matrices, so trainable parameters drop by roughly a hundred to a thousand times. It works because task adaptation empirically lives in a low-dimensional subspace. You're steering a capable model, not teaching it from scratch.
-2. With B at zero, the adapter's product is zero, so step one behaves exactly like the original model, and training starts from a known-good place. Merging folds B times A into the base weights, so there's zero inference overhead for a single-task deployment.
-3. First check you're targeting all linear layers, since that's usually a bigger gain than raising rank. Then fix data quality and consistency. Rank is usually the last lever, because more data beats more rank.
-4. It quantizes the frozen base to 4-bit in the NF4 format and trains 16-bit LoRA adapters on top, with gradients flowing through the quantized weights. That puts a 65 to 70 billion parameter model on a single 48 gigabyte GPU, and a 7 to 13 billion parameter model on a gaming card or an M-series Mac, with quality roughly matching 16-bit LoRA for most tasks.
-5. RAG. Pricing changes and must be cited, and RAG is updatable, while a LoRA bakes in a snapshot that goes stale. A failure mode to guard against is catastrophic forgetting, where the model loses skills the base had. Mitigate it by mixing general data into training, keeping the rank modest, and evaluating broadly.
+It constrains each weight update to be low-rank, the product of two skinny matrices, so trainable parameters drop by roughly a hundred to a thousand times. It works because task adaptation empirically lives in a low-dimensional subspace. You're steering a capable model, not teaching it from scratch.
+
+With B at zero, the adapter's product is zero, so step one behaves exactly like the original model, and training starts from a known-good place. Merging folds B times A into the base weights, so there's zero inference overhead for a single-task deployment.
+
+First check you're targeting all linear layers, since that's usually a bigger gain than raising rank. Then fix data quality and consistency. Rank is usually the last lever, because more data beats more rank.
+
+It quantizes the frozen base to 4-bit in the NF4 format and trains 16-bit LoRA adapters on top, with gradients flowing through the quantized weights. That puts a 65 to 70 billion parameter model on a single 48 gigabyte GPU, and a 7 to 13 billion parameter model on a gaming card or an M-series Mac, with quality roughly matching 16-bit LoRA for most tasks.
+
+RAG. Pricing changes and must be cited, and RAG is updatable, while a LoRA bakes in a snapshot that goes stale. A failure mode to guard against is catastrophic forgetting, where the model loses skills the base had. Mitigate it by mixing general data into training, keeping the rank modest, and evaluating broadly.
 
 </details>
 

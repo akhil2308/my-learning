@@ -20,16 +20,6 @@ MCP turns it into **M plus N**. Each system gets one MCP server, and each applic
 
 Here is the shape of the system. A host application, such as an agent, a chat app or an IDE, contains an MCP client. The client talks to one or more MCP servers using JSON-RPC, a simple request-and-response message format. There is one server per integration, for example a GitHub server, a Postgres server, and a server wrapping your own internal API.
 
-```
-Host app (agent/chat/IDE)
-  └── MCP client ↔ (JSON-RPC) ↔ MCP server(s)   — one per integration
-                                    ├── GitHub server
-                                    ├── Postgres server
-                                    └── your internal-API server
-```
-
-The diagram shows the host on the left holding the client, the two-way JSON-RPC link in the middle, and the servers fanning out on the right.
-
 Now follow one request from start to finish. Your support agent starts up and connects to the Postgres server. First comes initialization, where the two sides negotiate capabilities: which protocol features each supports. The session is stateful, so this happens once per connection. Next is discovery. The client calls `tools/list`, and the server answers with its tools, each with a name, a description and an input schema, for example a tool called `query_orders` that takes a customer ID.
 
 Those descriptions go into the model's context. When a user asks "where is my order?", the model decides to call `query_orders`. The client sends a `tools/call` request with the arguments, the server runs the query against Postgres using its own credentials, and the result comes back into the model's context. The model then writes its answer.

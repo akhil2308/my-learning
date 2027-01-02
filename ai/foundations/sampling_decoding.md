@@ -1,4 +1,4 @@
-# Sampling & Decoding
+# Sampling and Decoding
 
 *How one token gets picked, and the knobs you control on every request.*
 
@@ -90,12 +90,7 @@ At low temperature the same input tends to land in the same bad output. A little
 
 Quick reference:
 
-| Task | Setting |
-|---|---|
-| Extraction, classification, tool-arg generation | temp 0–0.2 (+ schema enforcement) |
-| Agent reasoning/planning steps | temp 0–0.5 — agents compound randomness across steps; keep it low |
-| User-facing prose | temp ~0.7 |
-| Creative / idea generation | temp 1.0+, or best-of-N |
+For extraction, classification and generating tool arguments, use a temperature from 0 to 0.2 with schema enforcement. For agent reasoning and planning steps, use 0 to 0.5 and keep it low, because agents compound randomness across steps. For prose shown to users, use about 0.7. For creative or idea generation, use 1.0 or higher, or generate several and keep the best.
 
 ## Practice rep (50 min, pass/fail)
 
@@ -121,11 +116,15 @@ Fifty minutes, pass or fail. Part one is plain NumPy. Parts two and three need a
 
 <details><summary>Answers</summary>
 
-1. Logits are the raw scores the model's final layer gives every token in the vocabulary. Temperature divides them before softmax: a low temperature stretches the gaps so the top token dominates, and a high one shrinks them so the tail gets a real chance.
-2. Top-p keeps the smallest set of tokens whose probabilities add up to p, so it adapts. It's narrow when the model is confident and wide when it's unsure. Top-k always keeps the same number, whatever the shape of the distribution.
-3. Floating-point math isn't associative, so different batch compositions or kernels give slightly different scores, and mixture-of-experts routing is sensitive to that. Providers also change infrastructure under you. When two tokens nearly tie, a tiny wobble flips the pick and the text diverges.
-4. It drifts toward bland, repetitive text. Open-ended generation wants sampling. Beam search stays standard in translation.
-5. Reading the label token's logprob as a confidence score to route doubtful cases to review or a bigger model, and flagging low-probability spans in factual claims as a cheap hallucination smell test. Debugging where a generation went off the rails is a third. The caveat: RLHF-trained models are overconfident, so treat logprobs as relative, not as true probabilities.
+Logits are the raw scores the model's final layer gives every token in the vocabulary. Temperature divides them before softmax: a low temperature stretches the gaps so the top token dominates, and a high one shrinks them so the tail gets a real chance.
+
+Top-p keeps the smallest set of tokens whose probabilities add up to p, so it adapts. It's narrow when the model is confident and wide when it's unsure. Top-k always keeps the same number, whatever the shape of the distribution.
+
+Floating-point math isn't associative, so different batch compositions or kernels give slightly different scores, and mixture-of-experts routing is sensitive to that. Providers also change infrastructure under you. When two tokens nearly tie, a tiny wobble flips the pick and the text diverges.
+
+It drifts toward bland, repetitive text. Open-ended generation wants sampling. Beam search stays standard in translation.
+
+Reading the label token's logprob as a confidence score to route doubtful cases to review or a bigger model, and flagging low-probability spans in factual claims as a cheap hallucination smell test. Debugging where a generation went off the rails is a third. The caveat: RLHF-trained models are overconfident, so treat logprobs as relative, not as true probabilities.
 
 </details>
 
