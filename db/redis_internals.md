@@ -1,7 +1,7 @@
 # Redis Internals
 
-**Level 10 · The Vault · Session 15 · [INTERVIEW-CRITICAL]**
-*Pairs with `../system-design/caching.md` (strategies) — this is the engine underneath.*
+**Level 10, The Vault, Session 15, interview critical**
+*Pairs with the caching doc (strategies) — this is the engine underneath.*
 
 *It's fast because it does one thing at a time. That same fact is every way it breaks.*
 
@@ -55,19 +55,7 @@ Here's the mapping in one breath: the cook is the single execution thread, the q
 
 Where the analogy breaks: a real cook gets slower with fatigue; Redis doesn't. And taking the photograph in Redis means cloning the cook for a while, which briefly needs up to twice the counter space. That's the fork and its copy-on-write memory spike.
 
-The diagram shows ten thousand clients sending `GET user:42`, `INCR counter` and the dangerous `KEYS *` into one event loop with a single execution thread, where commands run atomically and serially. The loop operates on in-memory data structures: strings, hashes, lists, sets, sorted sets backed by skiplists, streams, and HyperLogLog. When `maxmemory` is hit, the eviction policy kicks in with sampled LRU or LFU. A `fork()` creates a background child for RDB snapshots and AOF rewrites, with copy-on-write pages causing a memory spike. And the `KEYS *` client is shown blocking everyone behind it.
-
-```mermaid
-flowchart LR
-    subgraph clients ["10k clients"]
-        C1["GET user:42"] & C2["INCR counter"] & C3["KEYS * 💀"]
-    end
-    clients --> EL["event loop (epoll)\nONE execution thread\ncommands run atomically,\nserially"]
-    EL --> DS["RAM data structures:\nstrings, hashes, lists,\nsets, zsets (skiplist),\nstreams, HLL"]
-    EL -- "maxmemory hit" --> EV["eviction policy\n(LRU/LFU sampling)"]
-    EL -- "fork()" --> BG["background child:\nRDB snapshot / AOF rewrite\n(CoW pages = memory spike)"]
-    C3 -. "O(N) scan blocks\nEVERYONE behind it" .- EL
-```
+Picture ten thousand clients sending `GET user:42`, `INCR counter` and the dangerous `KEYS *` into one event loop with a single execution thread, where commands run atomically and serially. The loop operates on in-memory data structures: strings, hashes, lists, sets, sorted sets backed by skiplists, streams, and HyperLogLog. When `maxmemory` is hit, the eviction policy kicks in with sampled LRU or LFU. A `fork` creates a background child for RDB snapshots and AOF rewrites, with copy-on-write pages causing a memory spike. And the `KEYS *` client is shown blocking everyone behind it.
 
 ## The types, from simple to deep
 
@@ -107,7 +95,7 @@ Pipeline or use Lua when round trips dominate, and remember the script itself bl
 
 When Redis is the wrong tool, say the real reason: its durability posture, with asynchronous everything; single-thread latency coupling; RAM economics at scale; and no query model. The wrong-tool list is a primary datastore for data you can't lose, a queue with delivery guarantees unless you use Streams consciously or a real broker, search, large blobs, and anything needing multi-key transactions across shards.
 
-Imagine it's 2 a.m. and Redis p99 latency jumps to 400 milliseconds for a few seconds, every hour on the hour. `SLOWLOG GET` is clean. `INFO` shows the last `BGSAVE` started at the top of the hour and the fork took 300 milliseconds: a 50-gigabyte instance snapshotting on schedule, then fighting copy-on-write while the child writes. The fix is headroom, a smaller instance, or moving snapshots to a replica.
+Imagine it's 2 a.m. and Redis p ninety nine latency jumps to 400 milliseconds for a few seconds, every hour on the hour. `SLOWLOG GET` is clean. `INFO` shows the last `BGSAVE` started at the top of the hour and the fork took 300 milliseconds: a 50-gigabyte instance snapshotting on schedule, then fighting copy-on-write while the child writes. The fix is headroom, a smaller instance, or moving snapshots to a replica.
 
 ## Interview questions
 

@@ -1,6 +1,6 @@
 # CPython Internals — Python never runs your code; a C program runs a bytecode VM, and the GIL exists to protect its refcounts
 
-**Level 7 · The Interpreter · Session 1 · [INTERVIEW-CRITICAL]**
+**Level 7, The Interpreter, Session 1, interview critical**
 
 ## In plain words
 
@@ -20,9 +20,9 @@ Each of these has a one-sentence answer once you know how CPython actually runs 
 
 ## How it works
 
-Let's walk through `c = a + b`, where `a` and `b` are ints.
+Let's walk through c equals a plus b, where `a` and `b` are ints.
 
-Step one happens at compile time, which in practice is import time, and only once. The function body becomes a code object full of bytecode, and the result is cached on disk as a `.pyc` file. `dis.dis()` shows you the truth. This snippet shows roughly what `dis.dis(f)` prints for that one line.
+Step one happens at compile time, which in practice is import time, and only once. The function body becomes a code object full of bytecode, and the result is cached on disk as a `.pyc` file. `dis.dis` shows you the truth. This snippet shows roughly what `dis.dis(f)` prints for that one line.
 
 ```text
 LOAD_FAST   a
@@ -43,7 +43,7 @@ Step four is `STORE_FAST c`. It binds the name `c`, and decrements the refcount 
 
 Only for reference cycles. If `a.ref = b` and `b.ref = a`, and then you `del a, b`, each object still has one reference from the other. Their counts never reach zero. A separate cycle collector exists just to find and free those.
 
-Step five is thread switching. While a thread runs bytecode, it holds the GIL. Every 5 milliseconds, the value returned by `sys.getswitchinterval()`, the holder is asked to release it so another thread can run. And on a **blocking system call**, like a socket read, a file read or `time.sleep`, CPython releases the GIL before making the call. That one fact is the entire reason threaded I/O works in Python.
+Step five is thread switching. While a thread runs bytecode, it holds the GIL. Every 5 milliseconds, the value returned by `sys.getswitchinterval`, the holder is asked to release it so another thread can run. And on a **blocking system call**, like a socket read, a file read or `time.sleep`, CPython releases the GIL before making the call. That one fact is the entire reason threaded I/O works in Python.
 
 Step six is cycles. With `a.ref = b; b.ref = a; del a, b`, refcounts never hit zero. The generational garbage collector tracks container objects, the ones that can hold references, in three generations. When generation 0's surplus of allocations over deallocations crosses a threshold of about 700, it sweeps the young objects and promotes the survivors to an older generation. Full generation-2 sweeps are the expensive, rare ones.
 
@@ -61,27 +61,13 @@ The GIL is the single office stamp. Any clerk who wants to update a tally needs 
 
 Where the analogy breaks: the stamp protects the tallies, not your work. Two clerks can still each read a number from the same document, add one, and write it back, losing an update, because the stamp changes hands between their steps. And the shredded folders' shelf space mostly stays with the office, rather than going back to the landlord, which is the RSS point.
 
-The diagram below has two parts. On the left is compilation, done once and cached: the source file becomes an abstract syntax tree, or AST, which becomes bytecode in a `.pyc`. On the right is the CPython virtual machine, which is just a C program. Bytecode feeds the eval loop, which fetches, decodes and executes one opcode at a time. The GIL is attached to the eval loop: you must hold it to run bytecode, and it's released on blocking I/O. The loop creates objects on the heap, each with a refcount. When a refcount hits zero, the object is freed immediately. When objects form a cycle, the generational GC, with its sweeps of generations 0, 1 and 2, cleans them up instead.
-
-```mermaid
-flowchart LR
-    subgraph compile ["Compile (once, cached)"]
-        SRC["app.py source"] --> AST["AST"] --> BC["bytecode (.pyc)"]
-    end
-    subgraph vm ["CPython VM (a C program)"]
-        BC --> EVAL["ceval loop:\nfetch → decode → execute opcode"]
-        GIL["GIL 🔒"] -. "must hold to run bytecode\nreleased on blocking I/O" .- EVAL
-        EVAL --> OBJ["PyObjects on heap\neach with refcount"]
-        OBJ -- "refcount hits 0" --> FREE["freed immediately"]
-        OBJ -- "cycles (a↔b)" --> GC["generational GC\n(gen 0/1/2 sweeps)"]
-    end
-```
+Think of this in two parts. On the left is compilation, done once and cached: the source file becomes an abstract syntax tree, or AST, which becomes bytecode in a `.pyc`. On the right is the CPython virtual machine, which is just a C program. Bytecode feeds the eval loop, which fetches, decodes and executes one opcode at a time. The GIL is attached to the eval loop: you must hold it to run bytecode, and it's released on blocking I/O. The loop creates objects on the heap, each with a refcount. When a refcount hits zero, the object is freed immediately. When objects form a cycle, the generational GC, with its sweeps of generations 0, 1 and 2, cleans them up instead.
 
 ## The layers, from simple to deep
 
 ### Bytecode and the eval loop
 
-Your `.py` file is compiled to bytecode, which is cached as `.pyc`, and a giant C `switch` loop in `ceval.c` interprets it one opcode at a time. You reach for this knowledge whenever you need to know what's really one step and what's several: `dis.dis()` shows you. This is how you prove that `x += 1` is several operations, not one.
+Your `.py` file is compiled to bytecode, which is cached as `.pyc`, and a giant C `switch` loop in `ceval.c` interprets it one opcode at a time. You reach for this knowledge whenever you need to know what's really one step and what's several: `dis.dis` shows you. This is how you prove that x plus equals one is several operations, not one.
 
 ### Reference counting
 
@@ -93,7 +79,7 @@ This handles the one case refcounting can't: reference cycles. It's generational
 
 *Pause here: should you just turn the GC off for speed?*
 
-Not reflexively. Instagram's famous `gc.disable()` story is real, but their workload was fork-heavy and suffered from copy-on-write pages being broken by GC activity. Measure first. Where that advice does break: long-running processes with heavy object churn can see pause spikes from generation-2 sweeps. The surgical tool there is `gc.freeze()` after warmup, which moves everything that exists so far out of the collector's view.
+Not reflexively. Instagram's famous `gc.disable` story is real, but their workload was fork-heavy and suffered from copy-on-write pages being broken by GC activity. Measure first. Where that advice does break: long-running processes with heavy object churn can see pause spikes from generation-2 sweeps. The surgical tool there is `gc.freeze` after warmup, which moves everything that exists so far out of the collector's view.
 
 ### The allocator: pymalloc and arenas
 
@@ -105,7 +91,7 @@ The GIL makes refcount updates thread-safe cheaply: only one thread executes byt
 
 ### The GIL: what it doesn't protect
 
-`x += 1` is not thread-safe. It's a load, an add and a store, and the GIL can hand off between those opcodes. Same for `d[k] += 1`: it's a read-modify-write across several opcodes. `dis` it to prove it. The GIL protects the interpreter, not your invariants. You still need locks or queues ([threads_locks_queues.md](../concurrency/threads_locks_queues.md)), or a design with a single writer.
+x plus equals one is not thread-safe. It's a load, an add and a store, and the GIL can hand off between those opcodes. Same for incrementing a dictionary entry: it's a read-modify-write across several opcodes. `dis` it to prove it. The GIL protects the interpreter, not your invariants. You still need locks or queues ([threads_locks_queues.md](../concurrency/threads_locks_queues.md)), or a design with a single writer.
 
 ### Why threads still work for I/O
 
@@ -119,11 +105,11 @@ Python 3.13 shipped an optional free-threaded build, from Python Enhancement Pro
 
 **Use threads for I/O without guilt.** They're useless only for pure-Python CPU work. For CPU, use processes or a GIL-releasing library ([python_performance_model.md](python_performance_model.md)).
 
-**`x += 1` is not thread-safe.** It's load, add, store, and the GIL can hand off between opcodes. The GIL protects the interpreter, not your invariants. You still need locks or queues ([threads_locks_queues.md](../concurrency/threads_locks_queues.md)).
+**x plus equals one is not thread-safe.** It's load, add, store, and the GIL can hand off between opcodes. The GIL protects the interpreter, not your invariants. You still need locks or queues ([threads_locks_queues.md](../concurrency/threads_locks_queues.md)).
 
 **Trust refcounting for cleanup, not `__del__` for correctness.** PyPy and free-threaded builds don't free promptly. Use context managers for resources.
 
-**Don't disable the GC reflexively.** The Instagram `gc.disable()` story is real, but their workload was fork-heavy copy-on-write. Measure first. Where this advice breaks: long-running processes with heavy object churn can see generation-2 pause spikes, and `gc.freeze()` after warmup is the surgical tool.
+**Don't disable the GC reflexively.** The Instagram `gc.disable` story is real, but their workload was fork-heavy copy-on-write. Measure first. Where this advice breaks: long-running processes with heavy object churn can see generation-2 pause spikes, and `gc.freeze` after warmup is the surgical tool.
 
 ## Interview questions
 
@@ -136,7 +122,7 @@ Refcounting is the primary mechanism, with immediate, deterministic frees. A gen
 **"What does the GIL actually protect?"**
 Interpreter internals, chiefly refcount updates, because non-atomic increments would corrupt under races. It does not make compound operations on your data atomic.
 
-**"Is `d[k] += 1` thread-safe?"**
+**"Is incrementing a dictionary entry thread-safe?"**
 No. It's a read-modify-write across multiple opcodes, and you can `dis` it to prove it. Fix it with a lock, or design it away with a queue and a single writer.
 
 **"What changed with PEP 703 and free-threading?"**
@@ -147,9 +133,9 @@ There's been an optional `--disable-gil` build since 3.13, officially supported 
 Time box: 60 minutes, pass or fail. Predict, then verify, in a Linux container or local virtual environment. Create `rep_cpython.py`, and **write your predictions as comments before running anything**.
 
 1. Run `dis.dis` on a three-line function, `def f(a, b): c = a + b; return c * 2`. Predict the opcode sequence first.
-2. Predict the output of `sys.getrefcount(x)` for a fresh list, for the same list after `y = x`, and for the int `5`.
+2. Predict the output of `sys.getrefcount(x)` for a fresh list, for the same list after y equals x, and for the int `5`.
 3. Predict whether `a is b` for `a, b = 256, 256` and for `a, b = 257, 257`, written as separate script lines, not in the REPL.
-4. Build a cycle, `del` both names, and prove the objects survive until `gc.collect()`. Use a `weakref` callback as the witness.
+4. Build a cycle, `del` both names, and prove the objects survive until `gc.collect`. Use a `weakref` callback as the witness.
 5. Benchmark `sum(range(50_000_000))` split across 1 thread, versus 4 threads, versus 4 processes. Predict the ranking and the rough ratios first.
 
 **Pass:** all five predictions are written before execution. At least four are correct, and for any miss you can write one sentence explaining why the real behaviour differs. The benchmark explanation must use the words "GIL", "bytecode" and "syscall" correctly.
@@ -162,7 +148,7 @@ Five questions, answers at the bottom.
 
 1. When exactly is a Python object's memory released, and what's the one case that mechanism can't handle?
 2. Your threaded scraper gets a fivefold speedup despite the GIL. Why?
-3. Why can `x += 1` lose updates under threads even though the GIL exists?
+3. Why can x plus equals one lose updates under threads even though the GIL exists?
 4. A worker's RSS stays at 2 gigabytes after processing a huge batch, but `len(gc.get_objects())` is small. Is it a leak?
 5. What does the generational hypothesis claim, and how does CPython's GC exploit it?
 

@@ -1,6 +1,6 @@
 # The asyncio Event Loop — epoll with a scheduler on top; every failure mode is "someone didn't yield"
 
-**Level 11 · The Race · Session 6 · [INTERVIEW-CRITICAL]**
+**Level 11, The Race, Session 6, interview critical**
 *Prereq: [fds_sockets_epoll.md](../os/fds_sockets_epoll.md) — this doc assumes you know what `epoll_wait` is.*
 
 ## In plain words
@@ -11,7 +11,7 @@ The asyncio event loop is one thread that juggles many jobs by never waiting on 
 
 Picture a FastAPI service that calls an LLM provider and a Postgres database for every request. Most of each request's life is spent waiting: waiting for the model to stream tokens, waiting for the query to come back. If you gave every request its own thread, a few thousand concurrent requests would mean a few thousand threads, each with its own memory and scheduling cost. The event loop lets one thread keep thousands of those waits in flight at once, because a waiting request costs almost nothing.
 
-Now the failure. Imagine it's 2 a.m. and your p99 latency on a perfectly simple health endpoint triples, while CPU sits at a modest 30 percent. Nothing has crashed. No errors in the logs. What happened is that someone added a synchronous `requests.get` call, or a big `json.loads` on a 50 megabyte payload, inside an `async def` handler. For the whole duration of that call, the loop could not run anything else. Every other request on that worker, the health checks, the websocket pings, the heartbeats, simply waited. This is the number one asyncio failure in production, and it is invisible unless you know its shape.
+Now the failure. Imagine it's 2 a.m. and your p ninety nine latency on a perfectly simple health endpoint triples, while CPU sits at a modest 30 percent. Nothing has crashed. No errors in the logs. What happened is that someone added a synchronous `requests.get` call, or a big `json.loads` on a 50 megabyte payload, inside an `async def` handler. For the whole duration of that call, the loop could not run anything else. Every other request on that worker, the health checks, the websocket pings, the heartbeats, simply waited. This is the number one asyncio failure in production, and it is invisible unless you know its shape.
 
 You meet the event loop everywhere in modern Python backends. Uvicorn runs FastAPI on it, asyncpg talks to Postgres through it, httpx's async client and `redis.asyncio` use it, and LangGraph's async graph execution runs its nodes on it.
 
@@ -39,7 +39,7 @@ Step six. The same happens for A. Now `gather` is complete, so the handler's own
 
 No. Each request took exactly as long as before. What changed is that their waiting overlapped. `async` on its own makes nothing faster and nothing concurrent. Concurrency comes from creating multiple tasks, with `gather` or a `TaskGroup`, so that their waits can overlap.
 
-Step seven is the failure mode. Replace one `await` with `time.sleep(0.2)`, or with heavy CPU parsing. The coroutine never suspends, so step four never happens. Every other task, including heartbeats, other requests and websocket pings, waits the full 200 milliseconds. Multiply that by your concurrency and the p99 detonates while the CPU graph looks calm. Nothing crashes; everything is just late. That is the worst kind of failure, because nothing alerts on it.
+Step seven is the failure mode. Replace one `await` with `time.sleep(0.2)`, or with heavy CPU parsing. The coroutine never suspends, so step four never happens. Every other task, including heartbeats, other requests and websocket pings, waits the full 200 milliseconds. Multiply that by your concurrency and the p ninety nine detonates while the CPU graph looks calm. Nothing crashes; everything is just late. That is the worst kind of failure, because nothing alerts on it.
 
 Step eight is detection. In debug mode the loop timestamps every callback. Anything that runs longer than `loop.slow_callback_duration`, which defaults to 100 milliseconds, gets logged as `Executing <Task ...> took 0.213 seconds`. In production, `py-spy dump` shows you what the loop thread is doing right now. If it is stuck inside your JSON parse instead of sitting in `epoll_wait`, you have your diagnosis instantly.
 
@@ -55,25 +55,7 @@ Now the failure in the same picture. One table asks the waiter to stand there an
 
 Where the analogy breaks: a real waiter would notice the problem and walk away from the napkins. The event loop cannot. There is no preemption, no supervisor that interrupts a coroutine that has run too long. The loop trusts every task completely.
 
-The diagram below shows one iteration of the loop on its single thread. Read it as a cycle: run every callback on the ready queue, check the timer heap for the next deadline, wait in `epoll_wait` with that deadline as the timeout, and when a file descriptor becomes ready or a timer fires, mark the waiting tasks as ready and go round again. Beside the loop are three tasks. Task A is suspended waiting for socket 5 to become readable, and epoll wakes it. Task B is suspended on a one-second sleep, and the timer heap wakes it. Task C is running `json.loads` on 50 megabytes with no `await`, so it holds the loop and nobody else runs. No await means no yield.
-
-```mermaid
-flowchart TD
-    subgraph loop ["One iteration of the loop (one thread)"]
-        READY["run every callback\non the ready queue"] --> TIMERS["check timer heap:\nnext deadline?"]
-        TIMERS --> EPOLL["epoll_wait(timeout =\nnext deadline)"]
-        EPOLL -- "fd ready / timer due" --> WAKE["mark waiting tasks\nready (schedule callbacks)"]
-        WAKE --> READY
-    end
-    subgraph tasks ["Tasks (coroutines wrapped for scheduling)"]
-        T1["task A: await sock.read()\n→ suspended on fd 5"]
-        T2["task B: await sleep(1)\n→ suspended on timer"]
-        T3["task C: json.loads(50MB)\n→ 🔥 holds the loop, nobody runs"]
-    end
-    EPOLL -. "fd 5 readable" .-> T1
-    TIMERS -. "1s elapsed" .-> T2
-    T3 == "no await = no yield" ==> READY
-```
+Here is one iteration of the loop on its single thread. Read it as a cycle: run every callback on the ready queue, check the timer heap for the next deadline, wait in `epoll_wait` with that deadline as the timeout, and when a file descriptor becomes ready or a timer fires, mark the waiting tasks as ready and go round again. Beside the loop are three tasks. Task A is suspended waiting for socket 5 to become readable, and epoll wakes it. Task B is suspended on a one-second sleep, and the timer heap wakes it. Task C is running `json.loads` on 50 megabytes with no `await`, so it holds the loop and nobody else runs. No await means no yield.
 
 ## The types, from simple to deep
 
@@ -127,7 +109,7 @@ These are the tools to know cold. Setting the environment variable `PYTHONASYNCI
 Coroutines suspend at `await`. The loop is a ready queue, a timer heap and an `epoll_wait` call, turning in a cycle. Tie it to epoll explicitly and say "the loop blocks in exactly one place". That sentence is the senior tell.
 
 **"What happens if a coroutine blocks the loop, and how do you find it in production?"**
-Everything on that worker stalls. You see a p99 cliff while CPU stays modest. You find it with `py-spy dump`, where the loop thread is not in `epoll_wait`, and with the debug-mode slow-callback logs. You fix it with an async library, with `to_thread`, or by offloading the work.
+Everything on that worker stalls. You see a p ninety nine cliff while CPU stays modest. You find it with `py-spy dump`, where the loop thread is not in `epoll_wait`, and with the debug-mode slow-callback logs. You fix it with an async library, with `to_thread`, or by offloading the work.
 
 **"What's the difference between await, gather and create_task?"**
 Sequential `await` gives no concurrency. `gather` or a `TaskGroup` overlaps the waits. `create_task` is fire-and-forget with footguns: swallowed exceptions, and garbage collection of tasks nobody references. Recommend `TaskGroup` and say why: it cancels siblings and re-raises.
@@ -144,12 +126,12 @@ Time box: 60 minutes, pass or fail.
 
 Build `loop_forensics.py`: a minimal aiohttp or FastAPI app with three endpoints. `/healthy` does `await asyncio.sleep(0.05)`. `/blocking` does `time.sleep(0.5)`, deliberately. `/fixed` does the same sleep through `asyncio.to_thread`.
 
-1. Load `/healthy` with 20 concurrent requests, using an asyncio client script or `hey`, and record the p50 and p99 baseline.
-2. While that load runs, hit `/blocking` three times. Record what happens to the p99 of `/healthy`. Capture a `py-spy dump` during the stall that shows the loop inside `time.sleep`.
+1. Load `/healthy` with 20 concurrent requests, using an asyncio client script or `hey`, and record the p fifty and p ninety nine baseline.
+2. While that load runs, hit `/blocking` three times. Record what happens to the p ninety nine of `/healthy`. Capture a `py-spy dump` during the stall that shows the loop inside `time.sleep`.
 3. Enable debug mode with `PYTHONASYNCIODEBUG=1` and capture the `Executing ... took 0.5 seconds` log line.
-4. Repeat step 2 against `/fixed`, and show that the p99 of `/healthy` is unaffected.
+4. Repeat step 2 against `/fixed`, and show that the p ninety nine of `/healthy` is unaffected.
 
-**Pass:** all four artifacts are in the file's docstring. That means the baseline numbers, the poisoned p99, which must show roughly 500 milliseconds of contamination, the py-spy and debug-log evidence, and the fixed run. Plus a three-sentence incident-report paragraph you could paste in Slack.
+**Pass:** all four artifacts are in the file's docstring. That means the baseline numbers, the poisoned p ninety nine, which must show roughly 500 milliseconds of contamination, the py-spy and debug-log evidence, and the fixed run. Plus a three-sentence incident-report paragraph you could paste in Slack.
 
 **Fail:** any artifact is missing, or the incident paragraph doesn't explain why unrelated requests slowed down.
 
@@ -158,10 +140,10 @@ Build `loop_forensics.py`: a minimal aiohttp or FastAPI app with three endpoints
 Five questions, answers at the bottom.
 
 1. Name the only place a healthy event loop blocks, and what it's waiting on.
-2. Why does one 200 millisecond CPU callback hurt the p99 of unrelated endpoints?
+2. Why does one 200 millisecond CPU callback hurt the p ninety nine of unrelated endpoints?
 3. What's wrong with `asyncio.create_task(do_thing())` as fire-and-forget, with no reference kept?
 4. A developer "async-ified" a service and throughput didn't change. Give the two most likely reasons.
-5. Your async service's p99 spikes but CPU is at 30 percent. What's your first diagnostic command, and what distinguishes the two likely verdicts?
+5. Your async service's p ninety nine spikes but CPU is at 30 percent. What's your first diagnostic command, and what distinguishes the two likely verdicts?
 
 ---
 

@@ -1,6 +1,6 @@
-# Signals, cgroups & K8s Limits — your pod's "resources" are a bandwidth quota and a kill threshold, nothing like a smaller machine
+# Signals, cgroups and K8s Limits — your pod's "resources" are a bandwidth quota and a kill threshold, nothing like a smaller machine
 
-**Level 8 · The Kernel · Session P2**
+**Level 8, The Kernel, Session P2**
 
 ## In plain words
 
@@ -8,7 +8,7 @@ A container is not a small virtual machine. It's a group of ordinary processes r
 
 ## Why it matters: the problem
 
-Here's a scene that plays out at a lot of companies. You run a FastAPI service with four uvicorn workers in a pod with `limits.cpu: "1"`. The CPU dashboard shows 60% average use, comfortably under the limit. Yet the p99 latency has strange 75-millisecond cliffs, and nobody can find a slow query or a slow upstream. The cause is the CPU limit itself: the pod burns through its time allowance early in each tenth of a second, and then every thread is frozen until it refills.
+Here's a scene that plays out at a lot of companies. You run a FastAPI service with four uvicorn workers in a pod with `limits.cpu: "1"`. The CPU dashboard shows 60% average use, comfortably under the limit. Yet the p ninety nine latency has strange 75-millisecond cliffs, and nobody can find a slow query or a slow upstream. The cause is the CPU limit itself: the pod burns through its time allowance early in each tenth of a second, and then every thread is frozen until it refills.
 
 A second scene: every deploy loses a handful of requests. Clients see connection resets right as new pods roll out. The app has graceful shutdown code, but it never runs, because the shutdown signal never reaches it.
 
@@ -20,7 +20,7 @@ Let's follow a FastAPI pod with `limits.cpu: "1"` and four uvicorn workers throu
 
 **Startup accounting.** Kubernetes uses a Linux feature called control groups, or cgroups, version 2. When the pod starts, the kubelet, which is the Kubernetes agent on each node, creates a cgroup under `/sys/fs/cgroup/kubepods.slice/...` and writes three files. `cpu.weight` comes from your CPU request. `cpu.max` comes from your CPU limit, written as `100000 100000`, which means a quota of 100,000 microseconds of CPU time per period of 100,000 microseconds. `memory.max` comes from your memory limit. Your four workers are just tasks charged to this cgroup. The normal scheduler from [processes_threads_scheduling.md](processes_threads_scheduling.md) still runs them; the cgroup just adds a meter at the group level.
 
-**The spike.** All four workers go CPU-busy at once, say serialising big JSON responses, on a 16-core node. Linux happily runs them on four cores *in parallel*. Four cores times 25 milliseconds is 100 milliseconds of CPU time, so the whole 100-millisecond quota is gone after only 25 milliseconds of wall-clock time. The part of the scheduler that enforces quotas, the Completely Fair Scheduler bandwidth controller, or CFS bandwidth controller, then takes the whole cgroup off the CPU. **Every thread, including ones in the middle of a request, freezes for 75 milliseconds.** The kernel records this in `cpu.stat`, incrementing `nr_throttled` and adding to `throttled_usec`. The average CPU graph reads "60%, healthy," while p99 grows 75-millisecond cliffs. This is the single most-missed production diagnosis in container land.
+**The spike.** All four workers go CPU-busy at once, say serialising big JSON responses, on a 16-core node. Linux happily runs them on four cores *in parallel*. Four cores times 25 milliseconds is 100 milliseconds of CPU time, so the whole 100-millisecond quota is gone after only 25 milliseconds of wall-clock time. The part of the scheduler that enforces quotas, the Completely Fair Scheduler bandwidth controller, or CFS bandwidth controller, then takes the whole cgroup off the CPU. **Every thread, including ones in the middle of a request, freezes for 75 milliseconds.** The kernel records this in `cpu.stat`, incrementing `nr_throttled` and adding to `throttled_usec`. The average CPU graph reads "60%, healthy," while p ninety nine grows 75-millisecond cliffs. This is the single most-missed production diagnosis in container land.
 
 *Pause here: average CPU use is well below the limit. How can the pod be throttled at all?*
 
@@ -44,26 +44,7 @@ Closing time is the shutdown signal. Security knocks on the door of the person l
 
 Where the analogy breaks: a real meter would let you spend slowly over the whole period. The CPU quota is the same, but the point is that bursty parallel work spends it in a few milliseconds. And memory "eviction" isn't the polite Kubernetes eviction you may have read about; this is the kernel killing a process instantly.
 
-The diagram below has three panels. The first is the Kubernetes pod spec. Requests of 500 millicores of CPU and 1 GiB of memory feed two things: the scheduler, which only uses them for bookkeeping to find a node with room, and the cgroup's `cpu.weight`, which sets shares under contention. Limits of 1 CPU and 1 GiB of memory feed `cpu.max`, set to `100000 100000`, and `memory.max`, set to 1 GiB. The second panel is the host kernel, every 100-millisecond period. If the cgroup has used less than its quota, its threads run on any cores. If the quota is spent, it's throttled: all tasks frozen until the period refills, visible in `cpu.stat` as `nr_throttled`. Separately, breaching `memory.max` leads to reclaim and then a cgroup out-of-memory kill. The third panel is pod termination: SIGTERM goes to PID 1, then a 30-second grace period to finish requests and close connections, then SIGKILL, which can't be caught.
-
-```mermaid
-flowchart TD
-    subgraph k8s ["K8s pod spec"]
-        REQ["requests: cpu 500m, mem 1Gi"] --> SCHED["scheduler: find a node\nwith room (bookkeeping only)"]
-        REQ --> W["cgroup cpu.weight\n(shares under contention)"]
-        LIM["limits: cpu 1, mem 1Gi"] --> QUOTA["cpu.max = '100000 100000'\n(quota µs / period µs)"]
-        LIM --> MMAX["memory.max = 1Gi"]
-    end
-    subgraph kernel ["Host kernel, every 100 ms period"]
-        QUOTA --> RUN{"cgroup used < quota?"}
-        RUN -- yes --> GO["threads run on any cores"]
-        RUN -- "quota spent" --> THR["THROTTLED: all tasks frozen\nuntil period refills\n(cpu.stat: nr_throttled)"]
-        MMAX --> OOM["breach → reclaim → cgroup OOM kill"]
-    end
-    subgraph life ["Pod termination"]
-        TERM["SIGTERM to PID 1"] --> GRACE["grace period (30 s):\nfinish requests, close conns"] --> KILL["SIGKILL — not catchable"]
-    end
-```
+There are three panels. The first is the Kubernetes pod spec. Requests of 500 millicores of CPU and 1 gibibyte of memory feed two things: the scheduler, which only uses them for bookkeeping to find a node with room, and the cgroup's `cpu.weight`, which sets shares under contention. Limits of 1 CPU and 1 gibibyte of memory feed `cpu.max`, set to `100000 100000`, and `memory.max`, set to 1 gibibyte. The second panel is the host kernel, every 100-millisecond period. If the cgroup has used less than its quota, its threads run on any cores. If the quota is spent, it's throttled: all tasks frozen until the period refills, visible in `cpu.stat` as `nr_throttled`. Separately, breaching `memory.max` leads to reclaim and then a cgroup out-of-memory kill. The third panel is pod termination: SIGTERM goes to PID 1, then a 30-second grace period to finish requests and close connections, then SIGKILL, which can't be caught.
 
 ## The types, from simple to deep
 
@@ -71,7 +52,7 @@ flowchart TD
 
 **CPU requests.** A request does two things. The scheduler uses it to pick a node with enough unreserved room, which is pure bookkeeping. And it becomes the cgroup's `cpu.weight`, a proportional share that only matters under contention, meaning when there are more runnable tasks than cores on the node. On an idle node, weight does nothing and you can use the whole machine.
 
-**CPU limits.** `limits.cpu: "1"` does **not** mean "one CPU's worth of speed." It means a CFS **bandwidth quota**: 100 milliseconds of CPU time per 100-millisecond period, spendable across *any number of cores*. Eight busy threads burn it in 12.5 milliseconds, and then everything freezes for 87.5 milliseconds. That freeze is your p99. With `limits.cpu: "2"` on a 16-core node and eight busy threads, the eight threads run in parallel on eight cores and spend the 200-millisecond quota in 25 milliseconds; the cgroup is frozen for the remaining 75 milliseconds, every period. Wall-clock: 25 milliseconds on, 75 off.
+**CPU limits.** `limits.cpu: "1"` does **not** mean "one CPU's worth of speed." It means a CFS **bandwidth quota**: 100 milliseconds of CPU time per 100-millisecond period, spendable across *any number of cores*. Eight busy threads burn it in 12.5 milliseconds, and then everything freezes for 87.5 milliseconds. That freeze is your p ninety nine. With `limits.cpu: "2"` on a 16-core node and eight busy threads, the eight threads run in parallel on eight cores and spend the 200-millisecond quota in 25 milliseconds; the cgroup is frozen for the remaining 75 milliseconds, every period. Wall-clock: 25 milliseconds on, 75 off.
 
 **Compressible versus incompressible resources.** This is the key idea behind treating CPU and memory completely differently. CPU is compressible: delaying a task costs time, not state, so the kernel can enforce a limit by throttling. Memory is incompressible: you can't take back pages a process depends on without its cooperation. So past the reclaimable cache, the only enforcement is killing the process.
 
@@ -105,7 +86,7 @@ Imagine it's 2 a.m. and your pager says a pod restarted with exit code 137. You 
 
 ## Interview questions
 
-**"CPU limit 2, average utilisation 40%, p99 spikes. Why?"**
+**"CPU limit 2, average utilisation 40%, p ninety nine spikes. Why?"**
 CFS quota throttling. Bursts inside each 100-millisecond period exhaust the quota, and all threads freeze until it refills. Prove it with `nr_throttled` and `throttled_usec`, or with the Prometheus throttled-periods ratio. Fix it by removing the limit, raising it, or capping concurrency so it fits the quota.
 
 **"What's actually inside a Kubernetes CPU or memory limit?"**

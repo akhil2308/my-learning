@@ -1,6 +1,6 @@
-# CPU & Memory Model — the CPU is fast and RAM is far away; every performance mystery is a cache story
+# CPU and Memory Model — the CPU is fast and RAM is far away; every performance mystery is a cache story
 
-**Level 7 · The Interpreter · Session P3**
+**Level 7, The Interpreter, Session P3**
 
 ## In plain words
 
@@ -44,23 +44,7 @@ A Python list is that treasure hunt: a list of notes saying where each number li
 
 Where the analogy breaks: a real kitchen might reorganise itself over time. The CPU doesn't move your objects closer together; their placement is fixed by when and where they were allocated. And real crates don't get "dirty" from being looked at, while reference counting means Python marks every box it even glances at as modified.
 
-The diagram below shows one core on the left, with registers at about 0.3 nanoseconds, L1 at 32 to 64 kilobytes and about 1 nanosecond, and L2 at 512 kilobytes to 2 megabytes and about 4 nanoseconds. Outside the core sits L3, 8 to 64 megabytes, shared, at about 15 nanoseconds, and then DRAM, gigabytes in size at about 100 nanoseconds, marked as the wall. Below that are two access patterns. A sequential scan lets the prefetcher stream lines ahead, so you get close to L1 speed even on data the size of RAM. A pointer chase, like a linked list or a graph of `PyObject`s, can't know the next address until the current load finishes, so it pays about 100 nanoseconds per element.
-
-```mermaid
-flowchart LR
-    subgraph core ["One core"]
-        R["registers\n~0.3 ns"] --> L1["L1: 32–64 KB\n~1 ns"]
-        L1 --> L2["L2: 512 KB–2 MB\n~4 ns"]
-    end
-    L2 --> L3["L3: 8–64 MB, shared\n~15 ns"]
-    L3 --> RAM["DRAM: GBs\n~100 ns  ← the wall"]
-    subgraph patterns ["What your code does to this"]
-        SEQ["sequential scan:\nprefetcher streams lines ahead\n→ ~L1 speed on RAM-sized data"]
-        PTR["pointer chase (linked list,\nPyObject graph):\nnext address unknown until load\n→ ~100 ns per element"]
-    end
-    SEQ -.wins.-> L1
-    PTR -.loses.-> RAM
-```
+Here is one core on the left, with registers at about 0.3 nanoseconds, L1 at 32 to 64 kilobytes and about 1 nanosecond, and L2 at 512 kilobytes to 2 megabytes and about 4 nanoseconds. Outside the core sits L3, 8 to 64 megabytes, shared, at about 15 nanoseconds, and then DRAM, gigabytes in size at about 100 nanoseconds, marked as the wall. Below that are two access patterns. A sequential scan lets the prefetcher stream lines ahead, so you get close to L1 speed even on data the size of RAM. A pointer chase, like a linked list or a graph of `PyObject`s, can't know the next address until the current load finishes, so it pays about 100 nanoseconds per element.
 
 ## The types, from simple to deep
 
@@ -98,13 +82,7 @@ A cache line is 64 bytes. L1 is about 1 nanosecond, L2 about 4, L3 about 15, and
 
 Quick reference:
 
-| Level | Typical size | Latency |
-|---|---|---|
-| Registers | a few dozen values | ~0.3 ns |
-| L1 | 32–64 KB per core | ~1 ns |
-| L2 | 512 KB–2 MB per core | ~4 ns |
-| L3 | 8–64 MB, shared | ~15 ns |
-| DRAM | GBs | ~100 ns |
+Registers hold a few dozen values and answer in about 0.3 nanoseconds. L1 is 32 to 64 kilobytes per core, about 1 nanosecond. L2 is 512 kilobytes to 2 megabytes per core, about 4 nanoseconds. L3 is 8 to 64 megabytes, shared, about 15 nanoseconds. DRAM is measured in gigabytes and takes about 100 nanoseconds.
 
 ## Opinions worth having
 
@@ -137,7 +115,7 @@ It's a pointer bump with no bookkeeping. And, the part most answers miss, the to
 
 Time box: 60 minutes, pass or fail. This is pure measurement on your local machine, and you write your predictions down first.
 
-1. **Layout gap, 20 minutes.** Sum 10 million values three ways: a Python list of ints, an `array.array('q')` passed to `sum()`, and `np.sum` on an int64 array. Predict the ratios, then time each with `time.perf_counter`, best of five. Explain each gap in one sentence naming the mechanism: boxing and misses, unboxed but still interpreted, and contiguous plus SIMD.
+1. **Layout gap, 20 minutes.** Sum 10 million values three ways: a Python list of ints, an `array.array('q')` passed to `sum`, and `np.sum` on an int64 array. Predict the ratios, then time each with `time.perf_counter`, best of five. Explain each gap in one sentence naming the mechanism: boxing and misses, unboxed but still interpreted, and contiguous plus SIMD.
 2. **Stride cliff, 20 minutes.** Create `a = np.zeros((8192, 8192))`. Time `a.sum(axis=1)` versus `a.sum(axis=0)`, then the same on `np.asfortranarray(a)`. Predict which one flips and why.
 3. **Pointer chase, 20 minutes.** Build a chain of one million nodes two ways: nodes linked in the order they were allocated, versus the same nodes linked in `random.shuffle`d order. Time a full traversal of each. Same objects, same count; only placement versus order differs. Predict the slowdown factor.
 
@@ -151,7 +129,7 @@ Five questions, answers at the bottom.
 
 1. Rank and give a rough cost for: register, L1, L2, L3, DRAM. Where's the cliff that dominates real workloads?
 2. Why does the hardware prefetcher help an array scan but not a linked-list traversal?
-3. For a Python `list` of 10 million ints, describe the actual memory layout and where the cache misses come from during `sum()`.
+3. For a Python `list` of 10 million ints, describe the actual memory layout and where the cache misses come from during `sum`.
 4. Two threads increment two different counters, and scaling is worse than one thread. Diagnose it and give two fixes.
 5. Why do "stack fast, heap slow" claims survive even though `malloc` itself is only about 20 nanoseconds?
 
