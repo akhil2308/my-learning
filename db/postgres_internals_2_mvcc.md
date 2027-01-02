@@ -1,6 +1,6 @@
 # Postgres Internals 2: MVCC and Locking
 
-**Level 10 · The Vault · Session 11 · [INTERVIEW-CRITICAL]**
+**Level 10, The Vault, Session 11, interview critical**
 
 *Readers never block writers, because "update" secretly means "insert plus obituary".*
 
@@ -50,24 +50,7 @@ Eventually the board fills up with crossed-out lines. A cleaner comes round and 
 
 Where the analogy breaks: on a real whiteboard you'd see all the crossed-out lines at once. In Postgres, each query sees exactly one version per row, the one its snapshot allows, and never the history.
 
-The diagram shows one heap page for account 7 with two versions. Version 1 has balance 100, created by transaction 90 and deleted by 105. Version 2 has balance 70, created by 105, with no `xmax`. They're linked by a ctid chain. Transaction 100, whose snapshot predates 105's commit, sees version 1. Transaction 110, which started after the commit, sees version 2. Transaction 105 wrote version 2 and holds the row lock. VACUUM will reclaim version 1 once it's invisible to every snapshot.
-
-```mermaid
-flowchart TD
-    subgraph heap ["Heap page: account id=7"]
-        V1["version 1: balance=100\nxmin=90 (created by txn 90)\nxmax=105 (deleted by txn 105)"]
-        V2["version 2: balance=70\nxmin=105, xmax=∅"]
-        V1 -. "ctid chain" .-> V2
-    end
-    subgraph txns ["Concurrent transactions"]
-        T100["txn 100 (snapshot taken\nbefore 105 committed):\nsees version 1 → 100"]
-        T110["txn 110 (after commit):\nsees version 2 → 70"]
-        T105["txn 105: the UPDATE\nwrote v2, holds row lock"]
-    end
-    T100 --> V1
-    T110 --> V2
-    VAC["VACUUM: v1 dead & invisible\nto all snapshots → reclaim"] -.-> V1
-```
+Picture one heap page for account 7 with two versions. Version 1 has balance 100, created by transaction 90 and deleted by 105. Version 2 has balance 70, created by 105, with no `xmax`. They're linked by a ctid chain. Transaction 100, whose snapshot predates 105's commit, sees version 1. Transaction 110, which started after the commit, sees version 2. Transaction 105 wrote version 2 and holds the row lock. VACUUM will reclaim version 1 once it's invisible to every snapshot.
 
 ## The types, from simple to deep
 
@@ -93,7 +76,7 @@ Serializable catches this using Serializable Snapshot Isolation, or SSI, which t
 
 ### Deadlocks
 
-A deadlock is two transactions each waiting for a lock the other holds. A locks row 1 and then wants row 2. B locks row 2 and then wants row 1. Both wait forever, in theory. Postgres detects deadlocks rather than preventing them. After waiting `deadlock_timeout`, which defaults to one second, it walks the waits-for graph, finds the cycle, and aborts one victim with `ERROR: deadlock detected`, logging both queries. Prevention is boring and works: touch rows in a consistent order, for example `ORDER BY id` in the locking select or sorting your batch updates, keep transactions short, and never wait on external input or output, like an HTTP call or an LLM call, in the middle of a transaction.
+A deadlock is two transactions each waiting for a lock the other holds. A locks row 1 and then wants row 2. billion locks row 2 and then wants row 1. Both wait forever, in theory. Postgres detects deadlocks rather than preventing them. After waiting `deadlock_timeout`, which defaults to one second, it walks the waits-for graph, finds the cycle, and aborts one victim with `ERROR: deadlock detected`, logging both queries. Prevention is boring and works: touch rows in a consistent order, for example `ORDER BY id` in the locking select or sorting your batch updates, keep transactions short, and never wait on external input or output, like an HTTP call or an LLM call, in the middle of a transaction.
 
 ### What blocks what
 

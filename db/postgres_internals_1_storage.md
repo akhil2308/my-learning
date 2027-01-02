@@ -1,6 +1,6 @@
 # Postgres Internals 1: Storage and B-trees
 
-**Level 10 · The Vault · Session 10 · [INTERVIEW-CRITICAL]**
+**Level 10, The Vault, Session 10, interview critical**
 
 *The planner doesn't ignore your index out of spite. Your index just doesn't help.*
 
@@ -44,24 +44,7 @@ The bitmap scan is when you first write down every shelf number from the catalog
 
 Where the analogy breaks: the "is this book still in circulation?" stamp is on the book, not on the card, which is why Postgres usually has to visit the shelf even when the card would answer your question. And unlike a library, Postgres doesn't throw away old editions straight away; it leaves them on the shelf for a cleaner called VACUUM.
 
-The diagram shows a `users` heap with three unordered pages, and a B-tree index on email with a root, internal pages and leaves. The leaves are linked to each other, which is what makes ordered range scans possible. A query for bob's email descends from the root to a leaf, then follows ctid (1, 3) to page 1. A second query, for `active = true` matching 90 percent of the table, skips the index entirely, because the planner decided it's cheaper to read every page once.
-
-```mermaid
-flowchart LR
-    subgraph heap ["Heap: users table (unordered 8KB pages)"]
-        P0["page 0\n(42,1) alice…\n(42→ deleted)…"]
-        P1["page 1\n(1,3) bob…"]
-        P2["page 2\n… free space …"]
-    end
-    subgraph btree ["B-tree: idx_users_email"]
-        ROOT["root\n[ f… | m… | t… ]"] --> I1["internal\n[ fa… | fo… ]"] & I2["internal …"]
-        I1 --> L1["leaf: alice@… → (42,1)\nbob@… → (1,3)"]
-        L1 <--> L2["leaf (sibling links\n= ordered range scans)"]
-    end
-    Q["WHERE email = 'bob@x.com'"] --> ROOT
-    L1 -- "ctid (1,3)" --> P1
-    Q2["WHERE active = true\n(90% of table)"] -. "planner: cheaper to\nread every page once" .-> heap
-```
+Picture a `users` heap with three unordered pages, and a B-tree index on email with a root, internal pages and leaves. The leaves are linked to each other, which is what makes ordered range scans possible. A query for bob's email descends from the root to a leaf, then follows ctid (1, 3) to page 1. A second query, for `active = true` matching 90 percent of the table, skips the index entirely, because the planner decided it's cheaper to read every page once.
 
 ## The types, from simple to deep
 

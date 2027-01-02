@@ -1,7 +1,7 @@
 # Postgres Internals 4: WAL, Replication and Pooling
 
-**Level 10 · The Vault · Session 13 · [INTERVIEW-CRITICAL]**
-*Pairs with `../system-design/database_scaling.md` (the design ladder) — this is the mechanics underneath it.*
+**Level 10, The Vault, Session 13, interview critical**
+*Pairs with the database scaling doc (the design ladder) — this is the mechanics underneath it.*
 
 *Everything durable is a log first. Everything scalable is a lag trade.*
 
@@ -27,7 +27,7 @@ Let's follow one `COMMIT`, then a primary failure, end to end.
 
 **Step two, streaming.** Processes called WAL senders stream those records to replicas, which replay them continuously. This is physical replication: byte-level page changes, so the replica is an exact copy. There's also **logical replication**, which decodes the WAL into row changes. That works across Postgres versions, for selected tables, and for change data capture, which connects to the outbox pattern in [distributed transactions](../system-design/data/distributed_transactions.md).
 
-**Step three, the asynchronous reality.** By default replication is asynchronous. The replica applies a record maybe 20 to 500 milliseconds later, or minutes later under heavy writes, or when long queries on the replica conflict with replay. Any read that hits the replica in that window sees the past. That's the read-your-own-writes problem your stack already routes around, covered in [consistency models](../system-design/data/consistency_models.md). Measure lag in both bytes and seconds: `pg_stat_replication` on the primary, and `pg_last_wal_replay_lsn()` on the replica. An LSN, or Log Sequence Number, is simply a position in the WAL.
+**Step three, the asynchronous reality.** By default replication is asynchronous. The replica applies a record maybe 20 to 500 milliseconds later, or minutes later under heavy writes, or when long queries on the replica conflict with replay. Any read that hits the replica in that window sees the past. That's the read-your-own-writes problem your stack already routes around, covered in [consistency models](../system-design/data/consistency_models.md). Measure lag in both bytes and seconds: `pg_stat_replication` on the primary, and `pg_last_wal_replay_lsn` on the replica. An LSN, or Log Sequence Number, is simply a position in the WAL.
 
 **Step four, the primary dies.** Postgres has no built-in failover. A tool like Patroni does it. Patroni's health checks fail, and it makes a decision through a distributed lock held in etcd, which is Raft in your stack, as in [consensus and coordination](../system-design/data/consensus_and_coordination.md). It picks the most caught-up replica, promotes it with `pg_promote`, and repoints the service endpoint or virtual IP.
 
@@ -57,20 +57,7 @@ The pooler is the teller window. Hundreds of customers queue in the lobby, but t
 
 Where the analogy breaks: a real courier delivers batches, while Postgres streams continuously, so lag is usually milliseconds, not hours. And head office's copy is byte-for-byte identical, not re-typed.
 
-The diagram shows the primary, where a `COMMIT` goes to WAL append and `fsync`, which is where durability happens, and data pages are written later at checkpoints. The WAL streams asynchronously to replica 1, labelled with lag from a tenth of a second to unbounded, and synchronously to replica 2, where commit waits for an acknowledgement. The app sends writes through pgbouncer, which squeezes ten thousand client connections into 50 server connections, and sends lag-tolerant reads to replica 1. Patroni, backed by etcd or Consul, health-checks everything, promotes a replica, and fences the old primary.
-
-```mermaid
-flowchart LR
-    subgraph primary ["Primary"]
-        TXN["COMMIT"] --> WAL["WAL append + fsync\n(durability happens HERE)"]
-        WAL -.->|"later, checkpoints"| PAGES["data pages"]
-    end
-    WAL -- "stream (async)" --> R1["replica 1\nreplay WAL\n⚠ lag: 0.1s–∞"]
-    WAL -- "stream (sync: commit\nwaits for ack)" --> R2["replica 2"]
-    APP["app"] -- writes --> PB["pgbouncer\n10k client conns →\n50 server conns"] --> primary
-    APP -- "reads that tolerate lag" --> R1
-    PAT["Patroni + etcd/consul:\nhealth-check, promote,\nfence old primary"] -.-> primary & R1 & R2
-```
+Picture the primary, where a `COMMIT` goes to WAL append and `fsync`, which is where durability happens, and data pages are written later at checkpoints. The WAL streams asynchronously to replica 1, labelled with lag from a tenth of a second to unbounded, and synchronously to replica 2, where commit waits for an acknowledgement. The app sends writes through pgbouncer, which squeezes ten thousand client connections into 50 server connections, and sends lag-tolerant reads to replica 1. Patroni, backed by etcd or Consul, health-checks everything, promotes a replica, and fences the old primary.
 
 ## The types, from simple to deep
 
@@ -137,7 +124,7 @@ Sixty minutes, pass or fail. Use Docker Compose to run a primary, a replica, and
 
 1. **See the WAL.** Run `SELECT pg_current_wal_lsn()`, write ten thousand rows, and watch the LSN advance. On the replica, run `SELECT pg_last_wal_replay_lsn(), now()-pg_last_xact_replay_timestamp()` and record the lag.
 2. **Make lag visible.** Write on the primary and immediately read on the replica in a loop until you catch a stale read. If it's too fast to catch, add load with `pg_sleep`, or set `recovery_min_apply_delay` on the replica to hold back replay. Record the staleness you observed.
-3. **Failover drill.** Kill the primary container, promote the replica with `pg_ctl promote` or `pg_promote()`, point a client at it, and prove writes work. Write down which committed-but-unreplicated rows would have been lost. Engineer one: commit with the replica paused, then kill the primary.
+3. **Failover drill.** Kill the primary container, promote the replica with `pg_ctl promote` or `pg_promote`, point a client at it, and prove writes work. Write down which committed-but-unreplicated rows would have been lost. Engineer one: commit with the replica paused, then kill the primary.
 4. **pgbouncer modes.** Through transaction mode, demonstrate one thing that works, plain transactions from 100 concurrent clients over 5 server connections, shown with `SHOW POOLS`. And one thing that breaks, such as a session-level `SET application_name`, or advisory lock visibility across "the same" connection.
 
 **Pass:** lag numbers recorded; a stale read caught; a successful promotion with a written sentence on the exact data-loss window; and the pgbouncer works-and-breaks pair demonstrated with output pasted. All four go in a `replication_lab.md` log.

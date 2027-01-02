@@ -1,6 +1,6 @@
 # Python Performance Model — name the bottleneck first; picking the concurrency tool is a lookup table, not an art
 
-**Level 7 · The Interpreter · Session 2 · [INTERVIEW-CRITICAL]**
+**Level 7, The Interpreter, Session 2, interview critical**
 
 ## In plain words
 
@@ -8,21 +8,21 @@ When Python code is slow, it's slow for one of two reasons. Either it's waiting 
 
 ## Why it matters: the problem
 
-Picture a FastAPI service that fronts an internal LLM gateway. Someone writes an endpoint as `async def`, because async sounds fast, and inside it calls `requests.get()` to fetch a document before sending it to the model. Under light traffic it's fine. Then traffic grows, and p99 latency jumps from 50 milliseconds to several seconds across every endpoint on that worker, even ones that never call `requests`. CPU looks unremarkable. The team's first instinct is to add replicas in Kubernetes, which costs money and barely helps.
+Picture a FastAPI service that fronts an internal LLM gateway. Someone writes an endpoint as `async def`, because async sounds fast, and inside it calls `requests.get` to fetch a document before sending it to the model. Under light traffic it's fine. Then traffic grows, and p ninety nine latency jumps from 50 milliseconds to several seconds across every endpoint on that worker, even ones that never call `requests`. CPU looks unremarkable. The team's first instinct is to add replicas in Kubernetes, which costs money and barely helps.
 
 The opposite mistake is just as common. A team has a CPU-heavy step, parsing a 50 megabyte JSON or scoring results in pure Python, and they wrap it in threads or asyncio and see nothing improve.
 
-Both come from choosing a tool before naming the bottleneck. This framework shows up constantly in senior interviews, usually as "asyncio versus threads versus multiprocessing, when?" and "our async service has terrible p99, debug it."
+Both come from choosing a tool before naming the bottleneck. This framework shows up constantly in senior interviews, usually as "asyncio versus threads versus multiprocessing, when?" and "our async service has terrible p ninety nine, debug it."
 
 ## How it works
 
 Two questions decide everything. **First: is it I/O-bound or CPU-bound?** I/O-bound means the time goes to waiting on the network or disk. CPU-bound means the time goes to computing. **Second: does the hot code hold the Global Interpreter Lock, or GIL?** Pure-Python code holds it the whole time. Many C libraries release it while they work. Answer those two and the tool picks itself.
 
-Let's trace one FastAPI worker under load, with an endpoint written as `async def` but calling the blocking `requests.get()`.
+Let's trace one FastAPI worker under load, with an endpoint written as `async def` but calling the blocking `requests.get`.
 
-Request A arrives, and the event loop runs your coroutine. It hits `requests.get()`, which is a **blocking socket read that never yields to the loop**. The loop is now a spectator. It can't schedule anything else.
+Request A arrives, and the event loop runs your coroutine. It hits `requests.get`, which is a **blocking socket read that never yields to the loop**. The loop is now a spectator. It can't schedule anything else.
 
-Requests B through Z arrive. Uvicorn's loop can't run their handlers, so they queue. p99 explodes from 50 milliseconds to seconds. One bad call froze the whole worker. The loop-side mechanics are in [asyncio_event_loop.md](../concurrency/asyncio_event_loop.md).
+Requests B through Z arrive. Uvicorn's loop can't run their handlers, so they queue. p ninety nine explodes from 50 milliseconds to seconds. One bad call froze the whole worker. The loop-side mechanics are in [asyncio_event_loop.md](../concurrency/asyncio_event_loop.md).
 
 Now write the same endpoint as a plain sync `def`. Starlette, the framework under FastAPI, runs sync endpoints in a **thread pool**, with 40 threads by default. Each blocking call parks one thread, and the GIL is released during the system call, so 40 requests proceed concurrently. Not glamorous, but correct.
 
@@ -48,19 +48,7 @@ The GIL is the rule that only one cook may use the kitchen's one knife at a time
 
 Where the analogy breaks: in a real kitchen, one cook freezing in place doesn't stop the others. In asyncio there's only one cook, so a single blocking call stops the whole kitchen.
 
-The diagram below is the decision tree. Start from slow code that you have profiled, not guessed. First question: where does the time go? If it's waiting on network or disk, ask how many concurrent operations you have. Hundreds or more points to asyncio, which needs async libraries end to end. Dozens, or a library that's blocking-only, points to threads with a `ThreadPoolExecutor`. If the time goes to burning CPU, ask whether the hot loop is pure Python. If yes, use processes with a `ProcessPoolExecutor`. If it's NumPy, Polars, crypto or compression, threads are fine, because the C code released the GIL. And if it must stay fast on a single node, rewrite the hot loop in NumPy, Cython or a Rust extension.
-
-```mermaid
-flowchart TD
-    START["Slow code (profiled, not guessed)"] --> Q1{"Where does time go?"}
-    Q1 -- "waiting on network/disk" --> Q2{"How many concurrent\noperations?"}
-    Q2 -- "hundreds+" --> A["asyncio\n(needs async libs end-to-end)"]
-    Q2 -- "dozens, or lib is\nblocking-only" --> B["threads\n(ThreadPoolExecutor)"]
-    Q1 -- "burning CPU" --> Q3{"Is the hot loop\npure Python?"}
-    Q3 -- "yes" --> C["processes\n(ProcessPoolExecutor)"]
-    Q3 -- "no — numpy/polars/\ncrypto/compression" --> D["threads are fine —\nC code released the GIL"]
-    Q3 -- "and it must stay\nsingle-node fast" --> E["rewrite hot loop:\nnumpy / Cython / Rust ext"]
-```
+Here is the decision tree. Start from slow code that you have profiled, not guessed. First question: where does the time go? If it's waiting on network or disk, ask how many concurrent operations you have. Hundreds or more points to asyncio, which needs async libraries end to end. Dozens, or a library that's blocking-only, points to threads with a `ThreadPoolExecutor`. If the time goes to burning CPU, ask whether the hot loop is pure Python. If yes, use processes with a `ProcessPoolExecutor`. If it's NumPy, Polars, crypto or compression, threads are fine, because the C code released the GIL. And if it must stay fast on a single node, rewrite the hot loop in NumPy, Cython or a Rust extension.
 
 ## The types, from simple to deep
 
@@ -102,12 +90,7 @@ Sub-interpreters, from Python Enhancement Proposal 734, and free-threaded builds
 
 Quick reference:
 
-| Situation | Tool |
-|---|---|
-| I/O-bound, hundreds+ of concurrent waits | asyncio |
-| I/O-bound, dozens, or blocking-only library | threads |
-| CPU-bound, pure Python | processes |
-| CPU-bound, numpy / polars / C extension | threads (GIL released) |
+For input and output bound work with hundreds or more concurrent waits, use asyncio. With only dozens, or a library that blocks, use threads. For processor bound pure Python, use processes. For processor bound work inside NumPy, Polars or another C extension, threads work because the lock is released.
 
 ## Opinions worth having
 
@@ -126,7 +109,7 @@ Quick reference:
 **"asyncio versus threads versus multiprocessing: when?"**
 Give the two-question framework: is it I/O or CPU, and is the GIL held or released? Then give the table. The senior signal is mentioning GIL-releasing C extensions as the reason threads work for NumPy-heavy loads.
 
-**"Your async FastAPI service has terrible p99 under load. Debug it."**
+**"Your async FastAPI service has terrible p ninety nine under load. Debug it."**
 Suspect a blocked loop. Run `py-spy dump` on the worker and look for sync database or HTTP calls inside `async def`. Confirm with `loop.slow_callback_duration` in debug mode. Fix it with an async driver, or move the endpoint to `def`, or use `run_in_executor`.
 
 **"Why is multiprocessing sometimes slower?"**

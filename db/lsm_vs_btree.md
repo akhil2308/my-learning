@@ -1,6 +1,6 @@
 # LSM Trees versus B-trees
 
-**Level 10 · The Vault · Session 14 · [INTERVIEW-CRITICAL]**
+**Level 10, The Vault, Session 14, interview critical**
 
 *You're choosing which cost to pay: write it carefully now, or search for it later.*
 
@@ -30,7 +30,7 @@ When the memtable fills up, typically at around 64 megabytes, the engine writes 
 
 Flushed SSTables land in the first level, called L0, and those files overlap each other. One file might hold keys a to m, the next one keys c to z. Over time, background threads merge-sort them into L1, then L1 into L2, and so on. While merging, they throw away values that were overwritten and deletes that are old enough to drop. That merging is called compaction.
 
-Compaction has a price. The same byte may be rewritten once per level, so across all levels a single logical write might cost 10 to 30 times its size in disk writes. That multiplier is called **write amplification**. And compaction competes with your real traffic for disk bandwidth. The classic LSM incident is "p99 latency spikes whenever compaction falls behind." The classic tuning war is the choice of compaction style, trading throughput against latency: leveled compaction is friendlier to reads, tiered compaction is friendlier to writes.
+Compaction has a price. The same byte may be rewritten once per level, so across all levels a single logical write might cost 10 to 30 times its size in disk writes. That multiplier is called **write amplification**. And compaction competes with your real traffic for disk bandwidth. The classic LSM incident is "p ninety nine latency spikes whenever compaction falls behind." The classic tuning war is the choice of compaction style, trading throughput against latency: leveled compaction is friendlier to reads, tiered compaction is friendlier to writes.
 
 ### The LSM read
 
@@ -62,22 +62,7 @@ Here's how the parts map. The cabinet folders are B-tree pages, and walking to a
 
 Where the analogy breaks: real B-trees also keep a log, the WAL, so they aren't purely "walk to the drawer." And on solid-state drives random access is far cheaper than walking, so the gap there is more about page churn and wear than physical distance.
 
-The diagram below shows both engines side by side. On the LSM side, a write goes into the memtable, backed by a WAL, the memtable flushes sequentially into L0 SSTables, and compaction pushes data down to L1 and L2. A read checks the memtable, then consults Bloom filters to skip files at each level. On the B-tree side, a write goes to the WAL and then modifies a page in place, and a read is a single root-to-leaf descent of three or four pages to one location.
-
-```mermaid
-flowchart TD
-    subgraph lsm ["LSM: writes go down, reads go up"]
-        W["write k=v"] --> MT["memtable (RAM, sorted)\n+ WAL for durability"]
-        MT -- "full → flush (sequential!)" --> L0["L0 SSTables (immutable)"]
-        L0 -- compaction --> L1["L1 (sorted, non-overlapping)"] -- compaction --> L2["L2 …"]
-        R["read k"] --> MT
-        R --> BF["bloom filters:\n'definitely not in this file'"] --> L0 & L1 & L2
-    end
-    subgraph btree ["B-tree: one home per key"]
-        W2["write k=v"] --> WAL2["WAL"] --> PAGE["find the page,\nmodify in place\n(random I/O)"]
-        R2["read k"] --> DESC["root→leaf descent\n(3-4 pages, one location)"]
-    end
-```
+Here is both engines side by side. On the LSM side, a write goes into the memtable, backed by a WAL, the memtable flushes sequentially into L0 SSTables, and compaction pushes data down to L1 and L2. A read checks the memtable, then consults Bloom filters to skip files at each level. On the B-tree side, a write goes to the WAL and then modifies a page in place, and a read is a single root-to-leaf descent of three or four pages to one location.
 
 ## The types, from simple to deep
 
@@ -107,9 +92,9 @@ Default to a B-tree, because your source of truth is relational. You adopt an LS
 
 The honest trigger for LSM is a sustained write rate: tens of thousands of writes a second per node, time-series or event firehoses, queue-like data, where B-tree random input and output and index maintenance become the bottleneck. If your writes fit comfortably in Postgres with partitioning ([session 13](postgres_internals_4_replication.md)), they weren't LSM-scale.
 
-When you inherit an LSM system, budget for compaction operations. Monitor pending compactions, size the disks with input and output headroom, and treat mysterious periodic p99 spikes as compaction until proven otherwise. Teams that treat Cassandra like a fast Postgres learn this during an outage.
+When you inherit an LSM system, budget for compaction operations. Monitor pending compactions, size the disks with input and output headroom, and treat mysterious periodic p ninety nine spikes as compaction until proven otherwise. Teams that treat Cassandra like a fast Postgres learn this during an outage.
 
-Imagine it's 2 a.m. and your Cassandra cluster's p99 latency jumps every twenty minutes or so, with no change in traffic. The tempting guess is the network or a noisy neighbour. The right first guess is compaction or a memtable flush stealing disk and CPU from foreground reads, and the right first graph is pending compactions and compaction throughput laid over the latency spikes.
+Imagine it's 2 a.m. and your Cassandra cluster's p ninety nine latency jumps every twenty minutes or so, with no change in traffic. The tempting guess is the network or a noisy neighbour. The right first guess is compaction or a memtable flush stealing disk and CPU from foreground reads, and the right first graph is pending compactions and compaction throughput laid over the latency spikes.
 
 *Pause here: you could just move those agent-step logs to Cassandra. What would you be signing up for?*
 
@@ -149,7 +134,7 @@ Sixty minutes, pass or fail. This is a paper-plus-one-tool rep, no cluster neede
 1. Why are LSM writes fast even on the same disk where B-tree writes are slow?
 2. What are the three amplifications, and which two does a leveled-compaction LSM optimize, at whose expense?
 3. Why does a Bloom filter help point reads but do nothing for range scans?
-4. A Cassandra cluster shows p99 latency spikes roughly every 20 minutes with no traffic change. What's your first hypothesis and your first graph?
+4. A Cassandra cluster shows p ninety nine latency spikes roughly every 20 minutes with no traffic change. What's your first hypothesis and your first graph?
 5. Kafka has no B-tree and no random updates. Which half of this doc is it, and what plays the role of compaction?
 
 ---

@@ -1,6 +1,6 @@
-# Processes, Threads & Scheduling — to Linux both are just tasks; the only question is what they share
+# Processes, Threads and Scheduling — to Linux both are just tasks; the only question is what they share
 
-**Level 8 · The Kernel · Session 4 · [INTERVIEW-CRITICAL]**
+**Level 8, The Kernel, Session 4, interview critical**
 
 ## In plain words
 
@@ -16,11 +16,11 @@ Every one of these is answered by the same few ideas: what a thread shares versu
 
 Let's follow `uvicorn main:app --workers 4`, from your keystroke to serving traffic.
 
-**Your shell forks.** The shell calls `fork()`. The child is a byte-for-byte *logical* copy of the shell. But physically, both point at the same memory pages, all marked read-only. Only when either side writes to a page does the kernel make a private copy of that one page. This is called **copy-on-write**, or CoW, and the write that triggers it causes a page fault. So the cost of fork is microseconds, not proportional to how much memory the process has.
+**Your shell forks.** The shell calls `fork`. The child is a byte-for-byte *logical* copy of the shell. But physically, both point at the same memory pages, all marked read-only. Only when either side writes to a page does the kernel make a private copy of that one page. This is called **copy-on-write**, or CoW, and the write that triggers it causes a page fault. So the cost of fork is microseconds, not proportional to how much memory the process has.
 
 **The child execs.** The child calls `exec("uvicorn")`. Its address space is thrown away and replaced with the Python binary's image. Splitting fork and exec into two calls is why you can set up pipes and redirects *between* them. This pair is how every process you've ever started came to exist.
 
-**The master forks workers.** The uvicorn master forks four workers, and each imports your app. Because of copy-on-write, the interpreter's pages start out shared. But CPython's reference counting *writes to every object's header* whenever an object is used, which dirties those pages and forces copies. This is the classic "copy-on-write doesn't help CPython much" gotcha, and it's why `gc.freeze()` exists: it moves objects out of the garbage collector's view so they're touched less.
+**The master forks workers.** The uvicorn master forks four workers, and each imports your app. Because of copy-on-write, the interpreter's pages start out shared. But CPython's reference counting *writes to every object's header* whenever an object is used, which dirties those pages and forces copies. This is the classic "copy-on-write doesn't help CPython much" gotcha, and it's why `gc.freeze` exists: it moves objects out of the garbage collector's view so they're touched less.
 
 *Pause here: each worker barely changes its imported modules. Why does its memory still grow toward a full private copy?*
 
@@ -32,7 +32,7 @@ Because just *using* a Python object updates its reference count, which is a wri
 
 **The switch itself.** A timer interrupt fires. The kernel saves the current task's registers and stack pointer, picks the next task, and restores its state. If both tasks are threads of the same process, the page tables stay the same. If they're in different processes, the kernel swaps the page-table base register, called `CR3` on x86. That can invalidate entries in the Translation Lookaside Buffer, or TLB, which is the CPU's cache of recent address translations. After that, the next thousands of memory accesses each risk a page-table walk, and the CPU caches are full of the previous task's data. That invisible cache and TLB repopulation is 5 to 10 times the direct cost of the switch. Modern x86 processors soften the TLB part with Process-Context Identifiers, or PCID, which tag entries per process so not everything has to be flushed, but the cache pollution remains.
 
-**Inside a Kubernetes pod.** With `limits.cpu: "1"`, the container's cgroup gets a CFS quota of 100 milliseconds per 100-millisecond period. Four busy threads burn it in 25 milliseconds, and then **all four are frozen for the remaining 75 milliseconds**. Your p99 shows mysterious 75-millisecond cliffs while average CPU looks fine. The full story is in [linux_cgroups_k8s_limits.md](linux_cgroups_k8s_limits.md).
+**Inside a Kubernetes pod.** With `limits.cpu: "1"`, the container's cgroup gets a CFS quota of 100 milliseconds per 100-millisecond period. Four busy threads burn it in 25 milliseconds, and then **all four are frozen for the remaining 75 milliseconds**. Your p ninety nine shows mysterious 75-millisecond cliffs while average CPU looks fine. The full story is in [linux_cgroups_k8s_limits.md](linux_cgroups_k8s_limits.md).
 
 ## The mental model
 
@@ -48,36 +48,17 @@ Forking is opening a new kitchen that's a photocopy of the first, but where the 
 
 Where the analogy breaks: real burners are switched hundreds or thousands of times a second, which no kitchen does. And a sleeping thread still holds a cutting board, its 8-megabyte virtual stack, even while it's away from the stove.
 
-The diagram below shows two processes and the scheduler. Process A has one address space holding two threads. Each thread has its own `task_struct` and its own private stack, and both are connected to what they share: the heap, the code, the file-descriptor table and the signal handlers. Process B has its own address space with a single thread. All three threads feed into the scheduler, which has per-CPU runqueues and always picks the task with the lowest virtual runtime to run. When a timer tick fires, a task blocks on I/O, or fairness demands it, the scheduler performs a context switch: save registers, swap stacks, and for a different process, swap page tables, which can flush the TLB.
-
-```mermaid
-flowchart TD
-    subgraph one_process ["Process A (one address space)"]
-        T1["thread 1\n(task_struct)"] & T2["thread 2\n(task_struct)"]
-        SHARED["shared: heap, code,\nFD table, signal handlers"]
-        T1 & T2 --- SHARED
-        S1["stack (private)"] --- T1
-        S2["stack (private)"] --- T2
-    end
-    subgraph proc_b ["Process B (own address space)"]
-        T3["thread 1"]
-    end
-    subgraph sched ["Scheduler (per-CPU runqueues)"]
-        RQ["pick task with lowest\nvirtual runtime → run it"]
-    end
-    T1 & T2 & T3 --> RQ
-    RQ -- "timer tick / blocks on I/O /\nhigher-vruntime fairness" --> CS["context switch:\nsave regs, swap stacks,\n(processes: swap page tables → TLB flush)"]
-```
+Here are two processes and the scheduler. Process A has one address space holding two threads. Each thread has its own `task_struct` and its own private stack, and both are connected to what they share: the heap, the code, the file-descriptor table and the signal handlers. Process B has its own address space with a single thread. All three threads feed into the scheduler, which has per-CPU runqueues and always picks the task with the lowest virtual runtime to run. When a timer tick fires, a task blocks on I/O, or fairness demands it, the scheduler performs a context switch: save registers, swap stacks, and for a different process, swap page tables, which can flush the TLB.
 
 ## The types, from simple to deep
 
-**The task, Linux's one unit of execution.** Linux has a single kind of schedulable thing, the task, represented by a `task_struct`. "Process" and "thread" are both created by `clone()`, and the flags decide what's shared. Threads share the address space, the file-descriptor table and the signal handlers. Processes get their own copies. Everything else you associate with processes and threads, isolation, crash blast radius, the cost of talking to each other, follows from what's shared.
+**The task, Linux's one unit of execution.** Linux has a single kind of schedulable thing, the task, represented by a `task_struct`. "Process" and "thread" are both created by `clone`, and the flags decide what's shared. Threads share the address space, the file-descriptor table and the signal handlers. Processes get their own copies. Everything else you associate with processes and threads, isolation, crash blast radius, the cost of talking to each other, follows from what's shared.
 
 **Processes.** Reach for a process when you want isolation. A crash or a memory leak in one process doesn't corrupt another, and in Python, a separate process escapes the Global Interpreter Lock, or GIL, which otherwise prevents threads from running Python code in parallel. The cost is that sharing data needs inter-process communication, such as pipes or shared memory, and switching between processes is the more expensive kind of switch.
 
 **Threads.** Reach for threads when you want cheap shared state, or when the work releases the GIL, such as blocking I/O or many C extensions. A thread has its own stack, by default 8 megabytes of *virtual* address space on Linux, and its own registers and kernel identity. In Python, remember that threads do not give you CPU parallelism for pure Python code because of the GIL.
 
-**Fork, exec and copy-on-write.** `fork()` is cheap because of copy-on-write: parent and child share physical pages until one writes. Fork takes roughly 100 microseconds, even for a 4-gigabyte process, because only the page tables are copied, not the data. `exec()` then replaces the image. The "free" copy starts costing when either side writes broadly. Reference-counting and garbage-collected languages dirty pages just by *reading* object graphs, which erodes the sharing. Options like `MAP_POPULATE`, which pre-loads pages, or large dirty heaps make it worse. And forking from a process that has threads is a deadlock minefield. Only the calling thread is copied into the child, so a lock held by any other thread stays locked forever. Until `exec`, the child should only run async-signal-safe code, which is a small set of functions guaranteed not to depend on such locks.
+**Fork, exec and copy-on-write.** `fork` is cheap because of copy-on-write: parent and child share physical pages until one writes. Fork takes roughly 100 microseconds, even for a 4-gigabyte process, because only the page tables are copied, not the data. `exec` then replaces the image. The "free" copy starts costing when either side writes broadly. Reference-counting and garbage-collected languages dirty pages just by *reading* object graphs, which erodes the sharing. Options like `MAP_POPULATE`, which pre-loads pages, or large dirty heaps make it worse. And forking from a process that has threads is a deadlock minefield. Only the calling thread is copied into the child, so a lock held by any other thread stays locked forever. Until `exec`, the child should only run async-signal-safe code, which is a small set of functions guaranteed not to depend on such locks.
 
 *Pause here: your service has 300 threads and low CPU, and it's healthy. Your colleague says 300 is way too many. What's the missing distinction?*
 
@@ -108,7 +89,7 @@ Imagine it's 2 a.m. and a batch-scoring service suddenly runs three times slower
 ## Interview questions
 
 **"Process versus thread?"**
-The senior version: both are tasks created by `clone()`. A thread shares the address space, file descriptors and signal handlers; a process doesn't. Everything else, isolation, crash blast radius, the cost of communication, copy-on-write, *follows from what's shared*. Bonus point: in Python, the GIL means threads don't give you CPU parallelism.
+The senior version: both are tasks created by `clone`. A thread shares the address space, file descriptors and signal handlers; a process doesn't. Everything else, isolation, crash blast radius, the cost of communication, copy-on-write, *follows from what's shared*. Bonus point: in Python, the GIL means threads don't give you CPU parallelism.
 
 **"What actually happens during a context switch, and why is it expensive?"**
 The registers and stack are swapped, which takes microseconds. For a cross-process switch, the page tables are swapped too, which can flush the TLB. Afterwards the caches are cold. The indirect cost dominates.
@@ -141,7 +122,7 @@ Five questions, answers at the bottom.
 1. What, concretely, does a thread share with its siblings that a child process doesn't?
 2. Why does a cross-process context switch cost more than a same-process thread switch, even though both save and restore registers?
 3. Why do I/O-bound tasks get good latency under CFS without any priority tuning?
-4. `fork()` returns in 80 microseconds on a 6-gigabyte Java heap. How? And what makes the "free" copy start costing?
+4. `fork` returns in 80 microseconds on a 6-gigabyte Java heap. How? And what makes the "free" copy start costing?
 5. Your service has 300 threads and low CPU, yet is healthy. Your colleague says "300 threads is way too many." What's the missing distinction?
 
 ---

@@ -1,6 +1,6 @@
 # Postgres Internals 3: Reading EXPLAIN ANALYZE
 
-**Level 10 · The Vault · Session 12 · [INTERVIEW-CRITICAL]**
+**Level 10, The Vault, Session 12, interview critical**
 *Prereq: [postgres_internals_1_storage.md](postgres_internals_1_storage.md) — scan types and statistics.*
 
 *The plan is a tree of guesses. Your job is finding where the guess went wrong.*
@@ -17,7 +17,7 @@ What usually happened is that the planner believed the filter would return 200 u
 
 ## How it works
 
-Let's follow the plan in the diagram below: users filtered by country, hash-joined to their orders, then sorted, then limited to 20.
+Let's follow one plan: users filtered by country, hash-joined to their orders, then sorted, then limited to 20.
 
 **Step one, planning.** For each table, the planner estimates how selective each filter is, using `pg_stats`: histograms, most-common-value lists, and the number of distinct values. Then it costs every viable path. That means the scan choice for each table, the join order, and the join algorithm. It keeps the cheapest tree. Costs are abstract units built from settings like `seq_page_cost`, which defaults to 1, and `random_page_cost`, which defaults to 4. That 4 is a spinning-disk-era default; on SSDs it's commonly lowered to about 1.1. If these knobs are miscalibrated, you get systematically wrong plans.
 
@@ -47,23 +47,7 @@ Here's the mapping. The front-of-house estimate is the planner's row estimate fr
 
 Where the analogy breaks: a real chef would notice the crowd and switch strategies mid-service. Postgres's planner doesn't; once a plan starts, it runs to the end. That's exactly why the estimate matters so much.
 
-The diagram is read from bottom to top. At the bottom, an index scan on `orders_user_idx` estimated 120 rows and got 118, a good guess, with 480 buffer hits. Beside it, a sequential scan on `users` filtered on `country = 'IN'` estimated 200 rows and got 190 thousand, a thousand times off. Both feed a hash join on user ID, which feeds a sort, which feeds a limit of 20. The note on the side makes the key point: a mis-estimate at a leaf leads to the wrong join strategy above it, and everything upstream inherits the damage.
-
-```mermaid
-flowchart BT
-    subgraph plan ["EXPLAIN output = execution tree (read bottom-up)"]
-        IDX["Index Scan on orders_user_idx\nest rows=120 / actual rows=118 ✅\nBuffers: hit=480"]
-        SEQ["Seq Scan on users\nFilter: country='IN'\nest rows=200 / actual rows=190k ❌ 1000× off"]
-        HJ["Hash Join\nusers.id = orders.user_id"]
-        SORT["Sort (top-N heapsort ✅ /\nexternal merge ❌ = spilled)"]
-        LIM["Limit 20"]
-    end
-    IDX --> HJ
-    SEQ --> HJ
-    HJ --> SORT --> LIM
-    NOTE["mis-estimate at the leaf\n→ wrong join strategy above it\n→ everything upstream inherits the damage"]
-    SEQ -.- NOTE
-```
+A plan is read from bottom to top. At the bottom, an index scan on `orders_user_idx` estimated 120 rows and got 118, a good guess, with 480 buffer hits. Beside it, a sequential scan on `users` filtered on `country = 'IN'` estimated 200 rows and got 190 thousand, a thousand times off. Both feed a hash join on user ID, which feeds a sort, which feeds a limit of 20. The note on the side makes the key point: a mis-estimate at a leaf leads to the wrong join strategy above it, and everything upstream inherits the damage.
 
 ## The types, from simple to deep
 
@@ -105,7 +89,7 @@ The reading order is a discipline, not a suggestion: estimates versus actuals le
 
 Be humble about the planner. It's right far more often than you are. If it refuses your index, first assume its cost model knows something, about selectivity, correlation or table bloat. Verify with statistics. Don't reach for `enable_seqscan=off` outside a debugging session.
 
-Imagine it's 2 a.m. and the orders endpoint's p99 has tripled since midnight. No deploy. You run `EXPLAIN (ANALYZE, BUFFERS)` and see a nested loop with `loops=190000`, under a users scan that estimated 200 rows. Autovacuum ran `ANALYZE` at 11:50 p.m. on a sample that happened to miss the new customers. Run `ANALYZE` again, or raise the statistics target on that column, and the plan flips back to a hash join.
+Imagine it's 2 a.m. and the orders endpoint's p ninety nine has tripled since midnight. No deploy. You run `EXPLAIN (ANALYZE, BUFFERS)` and see a nested loop with `loops=190000`, under a users scan that estimated 200 rows. Autovacuum ran `ANALYZE` at 11:50 p.m. on a sample that happened to miss the new customers. Run `ANALYZE` again, or raise the statistics target on that column, and the plan flips back to a hash join.
 
 ## Interview questions
 
