@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ page.title | default: site.title | strip_html }}</title>
+<link rel="stylesheet" href="{{ '/assets/site.css' | relative_url }}">
+</head>
+<body>
+{% if page.home %}
+<main>{{ content }}</main>
+{% else %}
+<header class="bar" aria-hidden="true">
+  <a href="{{ '/' | relative_url }}">All docs</a>
+  <button id="mode" type="button" hidden>Show code</button>
+</header>
+<main><article id="doc">{{ content }}</article></main>
+<nav class="pager" id="pager" aria-label="More docs" data-path="{{ page.path | escape }}">
+{% for s in site.data.sections %}{% if page.path contains s.path %}{% assign start = page.path | split: s.path | first %}{% if start == nil or start == '' %}{% assign docs = site.pages | sort: 'path' %}{% assign prev = nil %}{% assign next = nil %}{% assign seen = false %}{% for d in docs %}{% assign head = d.path | split: s.path | first %}{% assign ext = d.path | split: '.' | last %}{% if ext == 'md' and d.path contains s.path %}{% if head == nil or head == '' %}{% if d.path == page.path %}{% assign seen = true %}{% elsif seen and next == nil %}{% assign next = d %}{% elsif seen == false %}{% assign prev = d %}{% endif %}{% endif %}{% endif %}{% endfor %}
+{% if prev %}<a href="{{ prev.url | relative_url }}"><small>Previous</small>{{ prev.title | strip_html }}</a>{% endif %}
+{% if next %}<a class="next" href="{{ next.url | relative_url }}"><small>Next</small>{{ next.title | strip_html }}</a>{% endif %}
+{% endif %}{% endif %}{% endfor %}
+</nav>
+<script src="{{ '/assets/listen.js' | relative_url }}"></script>
+{% endif %}
+</body>
+</html>

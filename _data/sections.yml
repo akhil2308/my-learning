@@ -1,0 +1,11 @@
+# Order of the sections on the home page. "path" matches the start of a file path.
+# The longest list of docs is built automatically, so new files appear by themselves.
+- {title: Fundamentals, path: fundamentals/}
+- {title: Databases, path: db/}
+- {title: System design, path: system-design/}
+- {title: AI engineering, path: ai/}
+- {title: AI concepts, path: ai-concepts/}
+- {title: Cloud, path: cloud/}
+- {title: Coding, path: code/}
+- {title: Python, path: python/}
+- {title: Interview, path: interview/}

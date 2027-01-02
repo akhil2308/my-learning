@@ -1,0 +1,32 @@
+# Builds the site with GitHub's own builder on every pull request, so a doc that would
+# break the live site is caught before it is merged.
+name: docs
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+        continue-on-error: true
+      - uses: actions/jekyll-build-pages@v1
+        with:
+          source: ./
+          destination: ./_site
+      - name: Site looks complete
+        run: |
+          home=_site/index.html
+          pages=$(find _site -name '*.html' | wc -l)
+          links=$(grep -c '<li><a href="/my-learning/' $home)
+          notes=$(grep -c 'class="tag"' $home)
+          echo "$pages pages, $links linked from home, $notes still marked notes"
+          test "$links" -ge 90
+          grep -q 'id="doc"' _site/db/redis_internals.html
+          grep -q 'class="next"' _site/db/redis_internals.html _site/db/lsm_vs_btree.html
+          grep '<li><a' $home | head -5
+      - name: Listening report
+        run: python3 listening/check.py --summary

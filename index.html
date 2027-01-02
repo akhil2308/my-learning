@@ -1,0 +1,28 @@
+---
+layout: default
+title: Akhil's Learning Library
+home: true
+---
+<h1>Learning library</h1>
+<p class="lead">Open a doc, then start Read Aloud in Edge. Code and diagrams stay hidden until you ask for them.</p>
+<input id="q" type="search" placeholder="Find a doc" aria-label="Find a doc">
+{% assign docs = site.pages | sort: 'path' %}
+{% for s in site.data.sections %}
+{% capture list %}{% for d in docs %}{% assign head = d.path | split: s.path | first %}{% assign ext = d.path | split: '.' | last %}{% if ext == 'md' and d.path contains s.path %}{% if head == nil or head == '' %}<li><a href="{{ d.url | relative_url }}">{{ d.title | default: d.name | strip_html }}</a>{% if d.content contains '## In plain words' or d.content contains '## In one breath' or d.content contains '## The short version' or d.content contains 'id="in-plain-words"' or d.content contains 'id="in-one-breath"' or d.content contains 'id="the-short-version"' %}{% else %} <span class="tag">notes</span>{% endif %}</li>
+{% endif %}{% endif %}{% endfor %}{% endcapture %}
+{% assign trimmed = list | strip %}{% if trimmed != '' %}<section><h2>{{ s.title }}</h2><ul class="docs">{{ list }}</ul></section>{% endif %}
+{% endfor %}
+<p class="lead">Docs marked “notes” have not been rewritten for listening yet.</p>
+<script>
+document.getElementById('q').addEventListener('input', function () {
+  var q = this.value.toLowerCase();
+  document.querySelectorAll('section').forEach(function (s) {
+    var any = false;
+    s.querySelectorAll('li').forEach(function (li) {
+      li.hidden = li.textContent.toLowerCase().indexOf(q) < 0;
+      if (!li.hidden) any = true;
+    });
+    s.hidden = !any;
+  });
+});
+</script>
