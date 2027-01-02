@@ -1,121 +1,206 @@
-# Infrastructure Security, Cryptography & Secrets
+# Infrastructure Security, Cryptography and Secrets
 
-**Overview:** Application-layer defenses sit on top of an infrastructure layer that has its own attack surface: the network, the containers, the cloud account, the keys. This doc covers the concepts below the code — enough crypto to make correct choices (not to implement primitives — **never implement crypto primitives**), plus the operational security of secrets, containers, and cloud.
+## In one breath
 
----
+Below your application sit networks, containers, cloud accounts and keys. You do not need to invent cryptography, and you never should. You need to choose the standard tool, keep secrets short lived and limit what any one broken piece can reach.
 
-## 1. Cryptography: The Practical Map
+## The problem it solves
 
-You need to *choose* correctly among four jobs. Each has one or two right answers in 2025+:
+Your code can be perfect and you can still lose everything. A password committed to a repository. A database open to the internet. A container running with full rights. A cloud key that never expires, copied from a laptop.
 
-| Job | Use | Never |
-|---|---|---|
-| **Symmetric encryption** (same key both ways) | **AES-256-GCM** or ChaCha20-Poly1305 (both are AEAD: encrypt + integrity together) | AES-ECB (identical blocks → identical ciphertext — the "penguin picture" failure), CBC without a MAC, DES/3DES/RC4 |
-| **Asymmetric** (public/private keypair) | RSA-2048+ (OAEP for encryption, PSS for signatures), or elliptic curves: **Ed25519** (signatures), X25519 (key exchange) — smaller, faster | RSA with PKCS#1v1.5 encryption, 1024-bit keys |
-| **Hashing** (integrity/fingerprint) | **SHA-256** / SHA-3, BLAKE2/3 | MD5, SHA-1 (collisions are practical) |
-| **Password hashing** (deliberately slow) | **Argon2id**, bcrypt, scrypt | Any fast hash, even salted SHA-256 |
+The aim is not to be unbreakable. It is to make breaking in hard, limit the damage when it happens and notice quickly.
 
-Supporting concepts:
-- **HMAC** = keyed hash → message authenticity (webhook signatures, JWT HS256). Verify with constant-time comparison.
-- **Nonces/IVs must never repeat** under the same key (GCM nonce reuse = catastrophic). Random 96-bit nonces or counters — library defaults handle this; don't get creative.
-- **Randomness:** `secrets` module, never `random`, for anything security-relevant (tokens, IDs, nonces).
-- **Envelope encryption** (how clouds do encryption at scale): data encrypted with a per-object **data key**; the data key itself encrypted by a master key living in **KMS/HSM** that never leaves the service. You store the encrypted data key next to the data. Enables rotation and audit without re-encrypting everything.
-- Python: use `cryptography` (or its `Fernet` recipe for simple symmetric needs). Composing primitives yourself is how vulnerabilities are born.
+## Building the picture
 
----
+Start with data in transit. Anyone on the path could read or change it. So encrypt the connection and check that the server really is who it says, using a certificate.
 
-## 2. TLS — What's Actually Happening
+Data at rest comes next. A stolen disk or backup should be useless. Encrypt it, and keep the key somewhere else.
 
-TLS gives three things: **confidentiality** (encryption), **integrity** (tamper detection), **authentication** (certificates prove the server is who it claims).
+Now the keys and passwords your service needs. Putting them in code spreads them everywhere the code goes. So keep them in a secrets store, hand them over at run time and replace them regularly. Better still, give the running service an identity that the cloud recognises, so there is no stored password at all.
 
-- **Handshake in one breath (TLS 1.3):** client hello (+key share) → server hello, certificate, key share → both derive session keys via ECDHE → symmetric encryption (AES-GCM) for the actual data. Asymmetric crypto only bootstraps the symmetric session.
-- **Certificates & the chain of trust:** server cert signed by intermediate CA, signed by root CA in the OS/browser trust store. Validation = signature chain + expiry + hostname match. This is what stops man-in-the-middle.
-- **Forward secrecy** (ephemeral ECDHE keys): a future compromise of the server's private key cannot decrypt *recorded past traffic*. Standard in TLS 1.3.
-- **Operational reality:** TLS 1.2 minimum (prefer 1.3), certs automated via Let's Encrypt/cert-manager (manual cert renewal is an outage waiting for a calendar), HSTS header, redirect 80→443.
-- **mTLS:** *both* sides present certificates — the standard for service-to-service identity (service meshes like Istio/Linkerd automate cert issuance and rotation via SPIFFE identities).
-- **Don't disable verification.** Every `verify=False` "temporary fix" is a permanent MITM hole. Fix the CA bundle instead.
+Then the network. Only the front door should face the internet. The database should accept connections only from the application. Services should also be limited in where they can call out.
 
----
+Then assume one piece is taken over anyway. What can it reach? Give every service, person and container only the rights it needs.
 
-## 3. Secrets Management
+Finally, if you do not record what happens, you will not know it happened.
 
-The lifecycle: **generate → store → distribute → use → rotate → revoke.** Most setups only think about "store."
+Follow one secret through its life. The application needs a database password. It is created by the secrets manager, never typed by a person. When the pod starts, its workload identity proves who it is, and it receives the password at run time. The value is not in the image or the repository. A month later a new password is created, both work for a short overlap, the application picks up the new one and the old is removed. Every read was recorded, so you know exactly which services used it.
 
-- **Never in git.** Not in code, not in `docker-compose.yml`, not in `.env` committed "just for dev." A secret that touched git history is compromised — rotate it (history rewrites are cosmetics; assume it's scraped). Pre-commit scanners: gitleaks, trufflehog.
-- **The hierarchy (climb as you grow):**
-  1. `.env` files, gitignored — local dev only
-  2. Platform env vars (K8s Secrets, ECS task secrets) — fine; note K8s Secrets are base64, *not* encrypted, unless you enable encryption-at-rest + RBAC-restrict access
-  3. **Secrets manager** (Vault, AWS Secrets Manager, GCP Secret Manager) — encrypted, audited, access-controlled, rotatable; synced into K8s via external-secrets-operator
-  4. **Dynamic secrets** (Vault's killer feature): short-lived DB credentials minted per-service on demand — a leaked credential expires in minutes
-- **Rotation must be a non-event:** support two valid keys simultaneously (old + new) so rotation needs no downtime. If rotating a secret is scary, that's the finding.
-- **Workload identity > static keys:** in cloud, prefer IAM roles bound to the workload (IRSA on EKS, workload identity on GKE) over long-lived access keys in env vars. The credential *is* the identity; nothing to leak.
-- **Scrub secrets from logs, error reporters, and tracebacks** — Sentry/OTel scrubbing rules configured, not assumed.
+Compare a password written in a file and copied between laptops. Nobody knows who has it, so nobody dares change it.
 
----
+## The mental model
 
-## 4. Network Security Architecture
+Think of a building.
 
-- **Segmentation:** public subnet holds only the load balancer/ingress; app and data tiers in private subnets with no inbound internet route. DB security group admits only the app security group — not `0.0.0.0/0`, not even "the VPC CIDR."
-- **Egress control** is underrated: restrict what your services can call *out* to. It's the difference between "attacker got RCE" and "attacker got RCE and exfiltrated the DB to their server."
-- **Zero trust mindset:** the perimeter is not the security boundary. Every service authenticates every caller (mTLS/tokens), every request is authorized — "inside the VPC" grants nothing. This is what limits blast radius after the inevitable first compromise (lateral movement is how one popped box becomes a total breach).
-- **Bastion/SSM:** no SSH ports open to the internet; access via AWS SSM Session Manager or a bastion with MFA, all sessions logged.
-- **DDoS layers:** CDN/edge absorption (CloudFront/Cloudflare), AWS Shield/WAF for L7 patterns, then your own rate limiting. You handle L7 abuse; the platform handles volumetric.
-- **WAF:** managed rulesets (SQLi/XSS patterns) as a cheap outer filter — a supplement to, never a substitute for, correct code.
+The outer door is the load balancer. Inside, rooms have their own locks. Staff keys open only what their job needs and are returned when they leave. Valuables are in a safe whose key is not taped to it. Cameras record, and someone actually looks.
 
----
+A castle with one strong wall and nothing inside is the opposite. Once over the wall, the intruder has everything.
 
-## 5. Container & Kubernetes Security
+The picture breaks in that software keys can be copied without anyone noticing anything missing.
 
-- **Image hygiene:** minimal base (slim/distroless), multi-stage builds (build tools don't ship), pin by digest for critical images, scan in CI (Trivy/Grype), rebuild regularly — patches only apply to *rebuilt* images.
-- **Run as non-root** (`USER app` in Dockerfile) + `readOnlyRootFilesystem: true` + drop capabilities:
-  ```yaml
-  securityContext:
-    runAsNonRoot: true
-    allowPrivilegeEscalation: false
-    capabilities: { drop: ["ALL"] }
-  ```
-- **No secrets in images or build args** — they persist in layers. Runtime injection only.
-- **K8s specifics:** RBAC least-privilege for service accounts (and `automountServiceAccountToken: false` unless needed), NetworkPolicies (default-deny between namespaces, allow explicitly), Pod Security Standards (restricted profile), resource limits (a compromised pod shouldn't be able to starve the node).
-- **Registry trust:** pull from your own registry; image signing (cosign) if supply chain matters to you.
+The takeaway line is this. Assume something will be broken into, and make sure it opens as little as possible.
 
----
+## The types, going deeper
 
-## 6. Cloud Account Security (IAM)
+### Choosing cryptography
 
-- **Least privilege as a practice:** start from zero, add permissions as errors demand — not from `AdministratorAccess` minus vibes. Scope to specific resources/ARNs, not `Resource: "*"`.
-- **Roles over users:** humans assume roles via SSO with MFA; workloads get roles via workload identity. Long-lived access keys are the thing that leaks.
-- **Root account:** MFA'd, credentials locked away, never used for daily work, alerts on any use.
-- **Audit everything:** CloudTrail on, logs shipped to a separate locked-down account (attackers delete logs first), alerts on IAM changes, new access keys, disabled logging.
-- **The metadata service** (169.254.169.254) is why SSRF is a cloud-account-takeover primitive — enforce IMDSv2 (session-token required) on all EC2/EKS nodes.
-- **Multi-account strategy:** prod/staging/dev in separate accounts — the blast radius boundary that actually holds.
+There are four jobs. To encrypt with one shared key, use AES with a 256 bit key in GCM mode, or ChaCha20 Poly1305. Both also detect tampering, which is called authenticated encryption. For public and private key pairs, use RSA of at least 2048 bits with modern padding, or the curve methods Ed25519 for signatures and X25519 for agreeing keys. For fingerprints of data, use SHA 256 or newer. For passwords, use a slow function such as Argon2id.
 
----
+A keyed fingerprint, called HMAC, proves a message came from someone holding the key, and is what signs webhooks.
 
-## 7. Data Protection & Compliance Basics
+Avoid the old choices: DES, RC4, MD5, SHA 1 and the electronic codebook mode, which leaves patterns visible.
 
-- **Encryption at rest:** enable everywhere it's a checkbox (RDS, S3, EBS — KMS-backed). It protects against stolen disks/snapshots, *not* against a compromised app with DB credentials — app-layer (field-level) encryption for the crown jewels (govt IDs, tokens) covers that.
-- **Data classification:** know which tables/fields hold PII/financial/regulated data — you can't protect what you haven't inventoried.
-- **Minimization & retention:** don't collect what you don't need; delete on schedule; support erasure requests (GDPR / India's **DPDP Act**). "Keep everything forever" is a liability, not an asset.
-- **Backups are data too:** encrypted, access-controlled, and included in erasure planning.
+Never reuse a random starting value, called a nonce, with the same key in GCM. It breaks the protection badly. Use a secure random source such as Python's secrets module, never the ordinary random module. Use a maintained library's high level functions.
 
----
+**How it fails.** Correct algorithm, key stored beside the data.
 
-## 8. Detection & Response (assume breach)
+### Envelope encryption
 
-- **You can't detect what you don't log:** authentication events, authorization failures, admin actions, IAM changes — retained, tamper-resistant, time-synced.
-- **Alert on behavior, not just errors:** login from new geography, spike in 403s (someone probing BOLA), off-hours admin activity, egress volume anomalies.
-- **Incident response plan before the incident:** who's on point, how to rotate all credentials fast (you scripted that, right?), how to preserve evidence, who communicates what. The middle of a breach is the worst time to design the process.
-- **Practice:** tabletop exercises; try leaking a canary token and see if anything notices.
+Each item is encrypted with its own data key. That key is encrypted by a master key held in a key management service that never releases it. The encrypted data key is stored with the item.
 
----
+**When to pick it.** Encrypting large amounts of data in the cloud.
 
-## Checklist
-- [ ] AEAD ciphers only (AES-GCM/ChaCha20-Poly1305); `secrets` module for randomness; no hand-rolled crypto
-- [ ] TLS 1.2+ everywhere, certs auto-renewed, HSTS; no `verify=False` anywhere in the codebase
-- [ ] Secrets: gitleaks in pre-commit/CI, secrets manager (not raw env) for prod, rotation is a non-event, workload identity over static keys
-- [ ] Network: private subnets for app+data, security groups reference groups not CIDRs, egress restricted, no public SSH
-- [ ] Containers: non-root, read-only fs, dropped caps, scanned images, no secrets in layers
-- [ ] K8s: RBAC least-privilege, NetworkPolicies default-deny, restricted PSS
-- [ ] Cloud: MFA + SSO for humans, no long-lived keys, IMDSv2 enforced, CloudTrail to a separate account
-- [ ] Data: encryption at rest on, PII inventoried, retention + DPDP/GDPR erasure supported
-- [ ] Detection: auth/authz/admin events logged and alerted; IR plan written and rehearsed
+**What it costs.** Calls to the key service, and their limits.
+
+**How it fails.** The master key is deleted, and the data is gone for good.
+
+### Secure connections
+
+TLS gives secrecy, tamper detection and proof of the server's identity. In version 1.3 both sides agree a fresh shared key, the server proves itself with a certificate signed by a trusted authority, and the rest uses fast shared key encryption.
+
+Because the keys are fresh each time, stealing the server's private key later does not decrypt recorded traffic. This is forward secrecy.
+
+Use version 1.2 at least, automate certificate renewal and redirect plain traffic. Requiring certificates on both sides, called mutual TLS, identifies services to each other, and a service mesh can automate it.
+
+**How it fails.** A certificate expires on a weekend. Or someone sets verify to false to get past an error, and that stays forever. Fix the trust configuration instead.
+
+### Secrets
+
+A secret has a life: created, stored, handed out, used, replaced and cancelled.
+
+Never put one in version control. If one lands there, treat it as stolen and replace it; rewriting history is not enough. Scan commits with a tool such as gitleaks.
+
+A local environment file, ignored by git, is fine for development. Platform variables are the next step. Note that Kubernetes secrets are only encoded by default, so restrict access and enable encryption at rest. A secrets manager adds access control, audit and rotation. Some can create short lived database passwords on demand.
+
+Make replacing a secret routine by accepting the old and new for a while. Keep secrets out of logs, error reports and traces.
+
+**When to pick workload identity.** Whenever the cloud offers it. The running service receives temporary credentials tied to its role.
+
+**How it fails.** Nobody dares to rotate a key because they do not know who uses it.
+
+### Network design
+
+Only the load balancer sits in a public subnet. Application and data sit in private ones. Let the database admit only the application's security group, not the whole network.
+
+Limit outbound traffic too. It is the difference between an attacker running code and an attacker sending your database away.
+
+Do not open remote login ports to the internet. Use a session service or a guarded jump host, with logging.
+
+Floods are absorbed at the network edge. A web application firewall catches some common patterns, and is an extra layer, not a replacement for correct code.
+
+Zero trust means every call is authenticated and authorised, wherever it comes from. Otherwise one taken over machine can move through the rest, called lateral movement.
+
+### Containers and Kubernetes
+
+Use small base images and build in stages so tools do not ship. Scan and rebuild regularly. Never place secrets in images or build arguments, since they remain in layers.
+
+```yaml
+securityContext:
+  runAsNonRoot: true
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities: { drop: ["ALL"] }
+```
+
+This stops the container running as root, gaining rights, writing to its own files or using special kernel powers.
+
+Give service accounts minimal permissions, and do not mount their tokens unless needed. Network policies should deny by default and allow specific paths, and note that they work only if your network plugin enforces them. Set resource limits.
+
+**How it fails.** A pod with a broad service account token is compromised and can read every secret in the cluster.
+
+### Cloud accounts
+
+Start from no permissions and add what is needed, naming specific resources. People sign in through single sign on with a second factor and take temporary roles. Avoid long lived access keys.
+
+Protect the root account with a second factor and do not use it daily. Record all account activity and send the records to a separate, locked account, because attackers delete logs. Keep production in a separate account from testing. That boundary limits damage better than any rule inside one account.
+
+Require the token based version of the instance metadata service, so that a forged server request cannot easily steal credentials.
+
+### Data protection
+
+Turn on encryption at rest. It protects stolen disks and snapshots, not a compromised application that holds database credentials. For the most sensitive fields, encrypt in the application as well.
+
+Know where personal data lives. Collect less, delete on schedule and be able to erase on request, as laws such as Europe's GDPR and India's data protection act require in various cases. Check details with someone qualified. Backups are data too, and need the same care. Test restoring them.
+
+### Detection and response
+
+Log sign ins, refusals, administrator actions and permission changes, in a place that is hard to alter. Alert on unusual behaviour: a burst of refusals, activity at odd hours or a sudden rise in outbound data.
+
+Before an incident, decide who leads, how to replace every credential quickly, how to preserve evidence and who tells whom. Rehearse it.
+
+Pause here. A key leaked an hour ago. What is first? Disable it, then find what it did, then replace it everywhere and close the way it leaked.
+
+### Where to start on a small system
+
+A small team cannot do everything, so take the steps with the most effect first. Turn on a second factor for every human account. Remove secrets from repositories and rotate them. Make sure the database and storage are not public. Keep images and dependencies updated. Turn on audit logging. Check that backups can be restored. Network policies, dynamic credentials and image signing can come later.
+
+### Supply chain
+
+What you run includes base images, libraries and build actions written by others. Pin them to exact versions or digests, limit what the build system can access and protect it like production, since it can publish anything. A signature on your images lets the cluster refuse ones your pipeline did not build.
+
+### Reasoning about risk
+
+For each component ask three questions. Who can reach it? What can it do if taken over? How would we know? This simple habit, sometimes done formally as threat modelling, finds more than a long checklist copied without thought. Write the answers down and revisit them when the design changes.
+
+## In the real world
+
+Follow one attack through the layers. A flaw in an image tool lets an attacker run code in one container. It is not running as root and cannot write to its files. The network policy stops it reaching other services. Outbound rules stop it calling home. Its cloud role can read one bucket only. An alert fires on the refused connections. The flaw was real, and the damage was small.
+
+## Questions to sit with
+
+One. Is data safe because the database is encrypted at rest?
+
+Answer: Only against stolen storage. A stolen password or a hole in the application still reads it.
+
+Two. A password was committed and removed in the next commit.
+
+Answer: It is still in history and may have been copied. Rotate it.
+
+Three. Why limit outbound traffic?
+
+Answer: It stops stolen data leaving and stops downloading further tools.
+
+Four. Kubernetes secrets, are they encrypted?
+
+Answer: Encoded by default. Encryption at rest and access rules must be set up.
+
+Five. A developer disabled certificate checks for an internal call.
+
+Answer: Anyone able to intercept can now pose as the server. Add the internal authority to the trust store.
+
+Six. How do you rotate a signing key without logging everyone out?
+
+Answer: Publish the new key, sign with it, accept both until old tokens expire, then remove the old.
+
+Seven. An interviewer asks where you would start in a neglected account.
+
+Answer: Second factors, removing long lived keys, closing public access, turning on audit logs and finding secrets in repositories.
+
+## Practice
+
+**Task one, thirty minutes.** Scan the history of a project you own with a secret scanner. **Pass:** each finding is rotated or explained. **Fail:** deleted only.
+
+**Task two, thirty minutes.** Apply the security settings above to one local deployment. **Pass:** it runs, and you note what broke and why. **Fail:** you remove the settings to make it work.
+
+**Task three, fifteen minutes.** Draw what an attacker in one of your containers could reach. **Pass:** network, cloud role and secrets, with one change for each. **Fail:** you assume they cannot get in.
+
+## Related docs
+
+- [Authentication and authorisation](authn_authz.md)
+- [Web and API attacks](web_api_attacks.md)
+- [Production readiness](../productionizing.md)
+- [Content delivery and edge](../data/cdn_and_edge.md)
+
+## Sources
+
+- [Password storage cheat sheet, OWASP](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)

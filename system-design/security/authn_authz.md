@@ -1,157 +1,206 @@
-# Authentication & Authorization
+# Authentication and Authorisation
 
-**Overview:** AuthN answers *"who are you?"*; AuthZ answers *"what are you allowed to do?"*. They are separate problems with separate failure modes — and confusing them (or implementing only the first) is the root of the most common API vulnerabilities.
+## In one breath
 
----
+Authentication asks who you are. Authorisation asks what you may do. They fail in different ways, and doing the first while forgetting the second is behind many of the worst interface bugs.
 
-## 1. Password Handling (the table stakes)
+## The problem it solves
 
-- **Never store plaintext or fast hashes** (MD5/SHA-256 are *designed* to be fast — exactly wrong for passwords). Use a slow, salted, memory-hard KDF:
-  - **Argon2id** (current best), **bcrypt** (fine, battle-tested), **scrypt**
-  - Python: `passlib` with `argon2` / `bcrypt` context
-- **Salting is automatic** in these algorithms — its job is making rainbow tables useless and identical passwords hash differently.
-- **Policy that actually helps:** length (12+) over complexity rules, check against breached-password lists (haveibeenpwned k-anonymity API), rate limit login attempts, no "security questions."
-- **Timing-safe comparison** for any secret check (`secrets.compare_digest`) — string `==` leaks length/prefix info via timing.
+Anyone on the internet can send your service a request. You must know who sent it, and you must stop them doing things that are not theirs to do.
 
----
+A user logs in correctly, then changes the order number in the address from one hundred to one hundred and one. They see a stranger's order. Login worked perfectly. Permission was never checked.
 
-## 2. Session-Based Auth (cookies)
+You meet this in every application with accounts, in service to service calls, in "log in with Google," and in agents that act on a user's behalf.
 
-The classic model: server stores session state, client holds an opaque session ID in a cookie.
+## Building the picture
+
+Start with a password. The user sends it, and you compare it with what you stored. Storing the password itself is dangerous, since a leaked database gives every account away. So store a fingerprint made by a deliberately slow function, with a random value mixed in, called a salt.
+
+Checking the password on every request would be slow and risky. So after login, hand out something temporary. One way is a random session identifier in a cookie, with the details kept on your server. The other is a signed token that carries the details itself, which any server can verify without looking anything up.
+
+Each has a weakness. The session needs a lookup. The token cannot easily be taken back.
+
+Now suppose another company's app wants to read your user's calendar. The user should not give it their password. So the user logs in with the calendar provider, approves a limited permission and the app receives a token for only that. This is OAuth. When you also want to learn who the user is, you add a layer called OpenID Connect.
+
+Finally, knowing who someone is does not say what they may touch. Every time a request names a record, check that this user may act on that record.
+
+Follow one login and one request. The user submits email and password. The server finds the account and runs the slow password function on the input with the stored salt. It matches. The server creates a new random session identifier, stores the user identifier under it in Redis with an expiry and sets the cookie.
+
+Later the browser asks for order one hundred and one. The cookie arrives. The server finds the session and learns this is user seven. It fetches the order where the identifier is one hundred and one and the owner is seven. Nothing comes back, because the order belongs to user nine. The reply is "not found." Authentication succeeded and authorisation did its job.
+
+## The mental model
+
+Think of a hotel.
+
+At the desk you show identification. That is authentication. You receive a key card, which is the session or token. The card opens your room and the gym, not other rooms. That is authorisation.
+
+A card that expires at checkout is a short lived token. Cancelling a lost card at the desk is revocation, which works because the door checks with the system. A paper pass with a stamp, which the guard trusts without calling anyone, cannot be cancelled until it expires.
+
+Giving a valet a card that only opens the car park is limited delegation.
+
+The takeaway line is this. Prove identity once, then check permission every single time.
+
+## The types, going deeper
+
+### Storing passwords
+
+Use a function built for passwords: Argon2id first, scrypt if that is unavailable, bcrypt for older systems. OWASP suggests at least nineteen mebibytes of memory and two passes for Argon2id. A general fast hash such as SHA 256 is wrong here because fast helps the attacker.
+
+Prefer long passwords to complicated rules, reject ones known to be breached and do not use security questions. Compare secrets with a constant time function, so timing does not leak information.
+
+**How it fails.** Someone logs the request body and the passwords sit in plain text in the logs.
+
+### Sessions
 
 ```
-Login → server creates session in Redis → Set-Cookie: session_id=<random>
-Request → cookie sent automatically → server looks up session → identity
+Set-Cookie: sid=<random>; HttpOnly; Secure; SameSite=Lax
 ```
 
-- **Cookie flags, all of them:** `HttpOnly` (JS can't read it — kills XSS token theft), `Secure` (HTTPS only), `SameSite=Lax` or `Strict` (CSRF mitigation), scoped `Path`/`Domain`.
-- **Session ID:** long, random (`secrets.token_urlsafe(32)`), regenerated on login (prevents session fixation).
-- **Pros:** instant revocation (delete from Redis), small cookie, mature model.
-- **Cons:** server-side state (Redis lookup per request), CSRF applies (browser sends cookies automatically — see the attacks doc).
+This sends a cookie that scripts cannot read, that travels only over secure connections and that is withheld from most requests started by other sites.
 
----
+Make the identifier long and random, issue a new one at login, and never put it in an address.
 
-## 3. Token-Based Auth (JWT)
+**When to pick them.** A first party web application. They are underrated.
 
-The server signs a self-contained token; any service holding the public key/secret can verify it **without a DB lookup**.
+**What they cost.** A store lookup per request, and protection against forged requests from other sites.
 
-```
-Header (alg) . Payload (claims: sub, exp, iat, aud, iss, roles) . Signature
-```
+**How they fail.** The identifier is not renewed at login, so an attacker who planted one now shares the session. This is called session fixation.
 
-### The rules that keep JWTs safe
-1. **Short-lived access tokens** (5–15 min) + **refresh tokens** to get new ones. A stolen access token has a small window.
-2. **Validate everything on every request:** signature, `exp`, `iss` (issuer), `aud` (audience — a token minted for service A must not work on service B).
-3. **Pin the algorithm** server-side (`algorithms=["RS256"]`). Never trust the `alg` header — the classic `alg: none` and RS256→HS256 confusion attacks come from letting the token choose its own verification.
-4. **HS256 vs RS256:** HS256 (shared secret) is fine for a monolith; RS256/EdDSA (private key signs, public key verifies) once multiple services verify tokens — verifiers can't mint tokens.
-5. **JWTs are encoded, NOT encrypted.** Anyone can base64-decode the payload. No secrets or PII in claims.
-6. **Revocation story:** JWTs are valid until expiry by design. Mitigations: short expiry (primary), a Redis denylist of revoked token IDs (`jti`) checked per request, or versioned tokens (bump `token_version` on the user row to invalidate all).
-7. **Refresh token hygiene:** stored `HttpOnly` cookie or secure storage, **rotate on every use**, and detect reuse (a rotated-then-reused refresh token = theft → revoke the whole family).
+### Signed tokens
 
-### Sessions vs JWT — honest comparison
-| | Sessions | JWT |
-|---|---|---|
-| Revocation | instant | hard (needs denylist) |
-| Per-request cost | store lookup | signature verify (CPU only) |
-| Multi-service | shared session store | verify anywhere ✓ |
-| Payload | opaque | claims readable by client |
+A JSON web token has a header, claims and a signature. Claims include the subject, the expiry, the issuer and the intended audience.
 
-Rule of thumb: **monolith/first-party web app → sessions are underrated.** Multiple services / mobile clients / third-party API → JWT.
+Check the signature, expiry, issuer and audience on every request. Fix the accepted algorithm in your code and never let the token choose it. Otherwise an attacker may send a token with no signature, or trick a verifier into treating a public key as a shared secret.
 
----
+A shared secret method is acceptable when one service both signs and verifies. With many services, sign with a private key and verify with the public one, so verifiers cannot create tokens.
 
-## 4. OAuth 2.0 & OpenID Connect (delegated auth)
+The contents are encoded, not encrypted. Anyone holding the token can read it.
 
-OAuth2 is about **delegated authorization** ("let app X access my Google Drive"); **OIDC** is a layer on top for **authentication** ("log in with Google" — adds the `id_token`).
+**When to pick them.** Many services, mobile clients and outside consumers.
 
-### The flow that matters: Authorization Code + PKCE
-```
-1. App redirects user → auth server (with code_challenge = hash of a random verifier)
-2. User logs in & consents at the auth server (app NEVER sees the password)
-3. Auth server redirects back with a one-time authorization code
-4. App exchanges code + code_verifier → access token (+ id_token, refresh token)
-```
-- **PKCE** binds steps 1 and 4 so an intercepted code is useless. Originally for mobile apps; now recommended for *all* clients.
-- **Deprecated flows you should recognize but never build:** Implicit (token in URL fragment — leaks), Resource Owner Password (app handles the password — defeats the point).
-- **Roles vocabulary:** Resource Owner (user), Client (your app), Authorization Server (Google/Auth0/Keycloak), Resource Server (the API).
-- **Scopes** limit what the token can do (`drive.readonly`) — request the minimum.
-- Validate the `state` parameter (CSRF on the callback) and `nonce` in the id_token (replay).
+**What they cost.** Revocation is hard.
 
-**Practical advice:** don't build your own identity provider. Use Keycloak (self-hosted), Auth0/Cognito/Firebase Auth (managed), and integrate via OIDC.
+**How they fail.** A token lasting thirty days is stolen and stays valid. Keep access tokens to minutes.
 
----
+### Refresh and revocation
 
-## 5. Authorization Models (the part everyone under-builds)
+A short access token is paired with a longer refresh token that gets new ones. Replace the refresh token each time it is used. If an old one appears again, assume theft and cancel the whole chain.
 
-Authentication without authorization checks = **BOLA/IDOR**, the #1 API vulnerability (OWASP API Top 10 #1): `GET /orders/12345` returning any order to any logged-in user.
+To revoke sooner, keep a list of cancelled token identifiers, or store a version number on the user and reject older tokens. Both bring back a lookup.
 
-**The iron rule: every request that touches a resource must verify the *authenticated principal* is allowed to touch *that specific resource*.** Object-level, not just endpoint-level.
+Pause here. A user clicks "log out" and you delete the cookie in their browser. Is the token dead? No. Anyone who copied it can still use it until it expires. Logout must also end the refresh token on the server.
+
+### OAuth and OpenID Connect
+
+Four parties: the user, your application, the authorisation server that logs the user in and issues tokens, and the resource server that holds the data.
+
+The flow to know is the authorisation code with proof key, known as PKCE and said "pixy." Your app makes a random secret and sends only its hash when it redirects the user to log in. The server sends the browser back with a short one time code. Your app exchanges the code, together with the original secret, for tokens. Someone who intercepted the code cannot use it, because they do not have the secret.
+
+Also check the state value on return, which stops a forged login response. In OpenID Connect, check the nonce in the identity token to stop replay. Register exact redirect addresses. Ask for the smallest scopes.
+
+Two older flows should not be built: the implicit flow, which returned tokens in the address, and the password flow, where your app handles the password.
+
+An identity token tells your app who logged in. An access token is for calling an interface. Do not use one as the other.
+
+**What it costs.** Complexity. Use an established identity provider, such as Keycloak or a managed service, not your own.
+
+### Object level checks
 
 ```python
-# WRONG — authenticated ≠ authorized
-@app.get("/orders/{order_id}")
-async def get_order(order_id: int, user=Depends(current_user)):
-    return await db.get(Order, order_id)
-
-# RIGHT — ownership check on the object
-    order = await db.get(Order, order_id)
-    if order is None or order.user_id != user.id:
-        raise HTTPException(404)   # 404, not 403 — don't confirm existence
-    return order
+order = await db.get(Order, order_id)
+if order is None or order.user_id != user.id:
+    raise HTTPException(status_code=404)
 ```
 
-### Models, in increasing power
-- **RBAC (roles):** user → role(s) → permissions. Covers most apps. Keep roles few; check **permissions** in code (`can_delete_invoice`), not role names — roles change, permissions are stable.
-- **ABAC (attributes):** rules over attributes of user/resource/context ("managers can approve expenses < ₹50k in their own department"). Flexible; harder to audit.
-- **ReBAC (relationships):** authorization from a relationship graph ("editors of the parent folder can edit this doc") — Google Zanzibar model; OpenFGA/SpiceDB are open-source implementations. The right tool once sharing/hierarchies appear.
-- **Multi-tenancy:** tenant isolation is authorization's highest-stakes case. Every query filtered by `tenant_id` (enforced centrally — Postgres Row-Level Security is a strong belt-and-suspenders), tenant ID from the *token*, never from the request body.
+This returns "not found" both for a missing order and for someone else's, so an attacker cannot learn which exist.
 
-### Service-to-service authN/Z
-Internal calls need identity too: mTLS (SPIFFE/service mesh) or client-credentials OAuth tokens. "It's inside the VPC" is not an auth model — that's how lateral movement works after one box is popped.
+Better still, include the owner in the query itself, so it is hard to forget. This flaw is called broken object level authorisation, and OWASP lists it first among interface risks.
 
----
+### Permission models
 
-## 6. Extras That Come Up
+Role based control gives users roles that hold permissions. Check permissions in code, such as "may delete invoice," not role names. Attribute based control uses rules about the user, the item and the situation, such as a spending limit within one department. Relationship based control follows a graph, such as "editors of a folder may edit its documents." Google described this in a system called Zanzibar, and OpenFGA and SpiceDB are open implementations.
 
-- **API keys:** fine for server-to-server with low ceremony — treat like passwords (hash at rest, prefix for identification `sk_live_...`, rotation support, per-key scopes/rate limits).
-- **MFA/2FA:** TOTP (authenticator apps) as baseline; SMS is phishable but better than nothing; WebAuthn/passkeys are the gold standard (phishing-resistant).
-- **Account flows are attack surface:** password reset (single-use, short-lived, token hashed in DB), email change (confirm both addresses), login notifications, enumeration-safe responses ("if that email exists, we sent a link").
-- **Brute-force protection:** per-account and per-IP rate limits, exponential lockout, CAPTCHA at thresholds — and monitor for **credential stuffing** (many accounts, few attempts each — per-account limits won't catch it, per-IP + breach lists will).
+**When to pick them.** Roles for most applications, relationships once sharing and folders appear.
 
----
+**How they fail.** Roles multiply until nobody knows what each grants.
 
-## Checklist
-- [ ] Argon2id/bcrypt for passwords, breached-password check
-- [ ] Access tokens ≤ 15 min, refresh rotation with reuse detection
-- [ ] JWT: pinned algorithm, aud/iss/exp validated, no PII in claims, revocation story
-- [ ] Cookies: HttpOnly + Secure + SameSite
-- [ ] Object-level authz check on EVERY resource access (the BOLA rule)
-- [ ] Tenant ID from token, enforced in every query
-- [ ] OAuth: Authorization Code + PKCE only; state + nonce validated
-- [ ] Service-to-service auth exists (mTLS or client credentials)
-- [ ] Rate limiting on login/reset endpoints; enumeration-safe messages
+### Multiple customers
 
-## Practice Rep (60 min, pass/fail) — Session 28 [INTERVIEW-CRITICAL]
+Take the customer identifier from the verified token, never from the request body. Filter every query by it in one central place. Postgres row level security is a useful second barrier, though table owners and superusers bypass it by default.
 
-1. (25 min) **Blind whiteboard: OAuth2 Authorization Code + PKCE** for a SPA + API — every arrow labeled (who redirects whom, where the code_verifier/code_challenge live, what the token endpoint checks), plus where the refresh token is stored and rotated. Photograph it, then diff against this doc's §4 — mark every missing/wrong arrow.
-2. (20 min) **Spot-the-bug set** — write the vulnerability + fix for each in ≤2 sentences: (a) JWT validated with `algorithms=["HS256","none"]`; (b) access token in localStorage on an XSS-able page; (c) `GET /api/orders/{id}` checking only "is authenticated"; (d) refresh tokens that never rotate; (e) logout that only deletes the client cookie for a stateless JWT; (f) password reset tokens that don't expire on use.
-3. (15 min) Record the 90-second answer to "sessions vs JWT — when each?" including the revocation trade and the hybrid (short JWT + refresh-token rotation with server-side state).
+### Services, keys and second factors
 
-**Pass:** PKCE diagram has ≤2 diffs against the doc; 6/6 bugs named with correct fix class (b = BOLA/IDOR for (c) — object-level check); recording lands the revocation asymmetry.
-**Fail:** PKCE drawn without the verifier/challenge pair doing anything, or (c) answered as "add auth middleware" without the ownership check.
+Internal calls need identity too: certificates on both sides, or tokens issued to the service. Being inside the private network is not proof.
 
-## Practice Rep (60 min, pass/fail) — Session 28 [INTERVIEW-CRITICAL]
+Store interface keys as hashes, give them a recognisable prefix, limit their scope and support rotation. For second factors, passkeys resist fake login pages, authenticator app codes are a good baseline and text messages are the weakest.
 
-1. (20 min) **Whiteboard OAuth2 Authorization Code + PKCE blind**, arrows and all: client → /authorize (code_challenge) → user consent → redirect with code → /token (code_verifier) → tokens. Annotate what PKCE defends against (auth-code interception on public clients) and why the verifier can't be faked.
-2. (25 min) **Spot-the-bug set** — for each snippet/scenario, name the vuln and the fix in one line:
-   a. JWT verified with `algorithms=["HS256","none"]`.
-   b. Access token TTL = 30 days, no revocation.
-   c. Session ID in URL query string.
-   d. `verify=False` / signature not checked, only decoded.
-   e. Role claim trusted from a client-sent JWT the server didn't issue.
-   f. Password reset token = `md5(email)`.
-   g. Refresh token not rotated on use.
-3. (15 min) Write the 4-sentence "sessions vs JWT — when each" answer, including the JWT revocation problem and the standard mitigation (short TTL + refresh + denylist).
+Password reset links must be random, short lived, used once and stored hashed. Answer "if that address exists, we have sent a link." Limit attempts per account and per source, since attackers try many accounts with leaked passwords, called credential stuffing.
 
-**Pass:** PKCE flow drawn correctly with the interception threat named; ≥6/7 bugs correctly identified AND fixed; sessions-vs-JWT answer names the revocation gap.
-**Fail:** the `alg:none` or unverified-signature bug missed (these are disqualifying in a real interview).
+### Testing permissions
+
+Permission bugs do not show up in normal use, because honest users only ask for their own things. Test with two accounts. For each endpoint that takes an identifier, try to read, change and delete the other account's record, and expect refusal. Put these in the automated tests so a new endpoint cannot quietly skip the check.
+
+Deny by default. A new route should require an explicit decision to be open. In FastAPI, a dependency applied to a whole router is safer than remembering to add it to each function, but it only proves identity. Ownership still needs its own line.
+
+### What to record
+
+Log sign ins, failed attempts, password and second factor changes, and refusals, with who, what and when. A rise in refusals from one account often means someone is trying identifiers. Never log the password, session identifier or token.
+
+Also think about recovery. Reset and support processes are often the weakest door, since a convincing story to a help desk can beat strong technology. Treat account recovery as part of authentication and design it with the same care.
+
+## In the real world
+
+The current OAuth security guidance, RFC 9700, requires PKCE for public clients and recommends it for others, says the implicit flow should not be used, forbids the password flow and requires public clients' refresh tokens to be rotated or bound to the sender.
+
+For an agent acting for a user, give it the user's permissions or fewer, never a powerful shared account, and check at the tool, not in the prompt.
+
+## Questions to sit with
+
+One. Sessions or tokens for a single web application?
+
+Answer: Usually sessions: simple and instantly revocable. Tokens pay off when many services must verify without a shared store.
+
+Two. The token says the user is an administrator. Can you trust it?
+
+Answer: Only after verifying signature, issuer, audience and expiry. Even then, the role may be stale until expiry.
+
+Three. A user can read another's invoice.
+
+Answer: Missing ownership check. Fix it in the query, test with two users and search the other endpoints for the same gap.
+
+Four. What does PKCE actually protect?
+
+Answer: A stolen authorisation code. It is useless without the secret that only the starting app holds.
+
+Five. Where should a single page application keep tokens?
+
+Answer: Avoid storage that scripts can read where you can. A common design keeps tokens on a backend and gives the browser a secure session cookie.
+
+Six. An employee leaves. How fast is access removed?
+
+Answer: As fast as the shortest of session revocation or token expiry. State that number.
+
+Seven. Should the gateway do all permission checks?
+
+Answer: It can verify identity. Ownership needs the data, so it belongs in the service.
+
+## Practice
+
+**Task one, twenty five minutes.** Draw the code flow with PKCE from memory for a web app and interface. **Pass:** you show where the secret and its hash go, what the token endpoint checks and where the refresh token lives. **Fail:** the hash and secret do nothing in your drawing.
+
+**Task two, twenty minutes.** For each, name the flaw and fix: accepting unsigned tokens, thirty day tokens with no revocation, session identifier in the address, decoding without verifying, trusting a role in an unverified token, a reset token made by hashing the email, refresh tokens never rotated, and an order endpoint that only checks login. **Pass:** at least seven of eight, including the unsigned token and the ownership check. **Fail:** you miss either of those.
+
+**Task three, fifteen minutes, record yourself.** "Sessions or tokens, when each?" **Pass:** you name the revocation trade and how to reduce it. **Fail:** you only say tokens scale.
+
+## Related docs
+
+- [Web and API attacks](web_api_attacks.md)
+- [Infrastructure security](infrastructure_security.md)
+- [Stateless design](../compute/stateless_design.md)
+- [API gateway](../requests/api_gateway.md)
+
+## Sources
+
+- [RFC 9700, OAuth 2.0 security best current practice](https://www.rfc-editor.org/rfc/rfc9700.html)
+- [Password storage cheat sheet, OWASP](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)
+- [OWASP API security top ten](https://api-security.owasp.org/editions/2023/en/0x11-t10/)
