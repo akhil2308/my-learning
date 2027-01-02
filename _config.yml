@@ -1,0 +1,21 @@
+title: Akhil's Learning Library
+description: Backend, system design and AI docs, written for listening.
+url: https://akhil2308.github.io
+baseurl: /my-learning
+markdown: kramdown
+kramdown:
+  input: GFM
+  hard_wrap: false
+# Working files that should not become pages on the site.
+exclude:
+  - listening
+  - ai-concepts/PLAN.txt
+  - ai-concepts/STYLE.md
+  - leveling-system-solutions
+  - leveling-system.json
+  - Gemfile
+  - Gemfile.lock
+  - vendor
+defaults:
+  - scope: {path: ""}
+    values: {layout: default}
