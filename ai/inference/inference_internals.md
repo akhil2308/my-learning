@@ -1,4 +1,4 @@
-# LLM Inference Internals: Prefill, Decode & the KV Cache
+# LLM Inference Internals: Prefill, Decode and the KV Cache
 
 *The foundation for all reasoning about LLM serving, cost and latency. It is a capacity-planning problem you already know, wearing a GPU.*
 
@@ -54,7 +54,7 @@ e.g. a 70B-class model at fp16 ≈ ~0.3–0.5 MB per token
 
 In words: the bytes needed are two, for keys and values, times the number of layers, times the number of KV heads, times the size of each head, times the bytes per number, times the sequence length. For a seventy-billion-parameter-class model at 16-bit precision, that comes to roughly a third to half a megabyte per token. So a thirty-two-thousand-token conversation needs roughly ten to sixteen gigabytes of GPU memory, for one sequence.
 
-To check that figure, take a Llama 2 70B-style configuration: eighty layers, eight KV heads, a head size of one hundred twenty-eight, and two bytes per value. Multiply it out and you get about 0.33 megabytes per token. Note that this already assumes grouped-query attention, explained below. With a full KV head for each of its sixty-four query heads, it would be eight times larger, about 2.6 megabytes per token.
+To check that figure, take a Llama 2 70 billion-style configuration: eighty layers, eight KV heads, a head size of one hundred twenty-eight, and two bytes per value. Multiply it out and you get about 0.33 megabytes per token. Note that this already assumes grouped-query attention, explained below. With a full KV head for each of its sixty-four query heads, it would be eight times larger, about 2.6 megabytes per token.
 
 So **GPU memory is the weights plus the KV caches of every sequence in flight**, and your concurrent capacity is a KV-memory budget. Little's Law applies unchanged: the number of sequences in flight equals the request rate times how long each one lasts (see `../../system-design/requests/queueing_theory.md`).
 
@@ -90,13 +90,9 @@ This is the most practical part. If the time to first token is high but streamin
 
 Quick reference, the same map as a table:
 
-| Symptom | Suspect |
-|---|---|
-| High TTFT, fine streaming | long input / cold prompt cache / queueing before prefill |
-| Fine TTFT, slow streaming | TPOT: batch contention, memory bandwidth, long-context attention cost |
-| Both degrade under load | KV memory exhaustion → queueing/preemption (`serving_throughput.md`) |
+If the time to first token is high but streaming is fine, suspect a long input, a cold prompt cache or queueing before prefill. If the first token is fine but streaming is slow, look at the time per output token: batch contention, memory bandwidth or the attention cost of a long context. If both degrade under load, suspect the key value cache running out of memory, which causes queueing and preemption, covered in the serving throughput doc.
 
-Imagine it is 2 a.m. and your p99 time to first token has tripled, while streaming speed looks normal. That points away from the GPU's decode health and toward prefill: maybe a deploy put a timestamp at the top of the system prompt and broke the prompt cache, or a new client is sending huge prompts and requests are queueing before prefill.
+Imagine it is 2 a.m. and your p ninety nine time to first token has tripled, while streaming speed looks normal. That points away from the GPU's decode health and toward prefill: maybe a deploy put a timestamp at the top of the system prompt and broke the prompt cache, or a new client is sending huge prompts and requests are queueing before prefill.
 
 *Pause here: what single change makes an interactive app feel faster without making it any faster?*
 

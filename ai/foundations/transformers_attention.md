@@ -1,4 +1,4 @@
-# Transformers & Attention: The Data-Flow View
+# Transformers and Attention: The Data-Flow View
 
 *What happens to your prompt inside the model, traced as data, with no math derivations.*
 
@@ -78,7 +78,7 @@ The long one. Each new token attends to everything before it.
 ### Vocabulary for model cards
 
 - **Decoder-only** is the left-to-right generator above: the GPT and Llama lineages and, by all public indications, other modern chat LLMs such as Claude. **Encoder** models like BERT read bidirectionally, for embeddings and classification, not generation.
-- **Parameters**, as in 7B or 70B, are total learned weights, a rough proxy for capability and cost. With **Mixture-of-Experts, or MoE**, only a fraction are active per token. See [model architectures](../training/model_architectures.md).
+- **Parameters**, as in 7 billion or 70 billion, are total learned weights, a rough proxy for capability and cost. With **Mixture-of-Experts, or MoE**, only a fraction are active per token. See [model architectures](../training/model_architectures.md).
 - **Hidden dimension, layers and heads** are width, depth and routing capacity, internals you rarely need beyond reading papers.
 
 ## Practice rep (60 min, pass/fail)
@@ -105,11 +105,15 @@ Sixty minutes, pass or fail. Parts one and two run on a laptop CPU, with NumPy a
 
 <details><summary>Answers</summary>
 
-1. Text becomes token IDs, the IDs become vectors, the vectors flow through a stack of transformer blocks, each with attention and an MLP, the final vector becomes scores over the vocabulary, one token is sampled and appended, and the whole loop runs again.
-2. The query is what the token is looking for, the key is what it contains, and the value is what it will contribute. Each position scores its query against all earlier keys, softmaxes the scores into weights, and takes the weighted sum of the values. It's a learned, content-based routing table, recomputed in every layer.
-3. The only working memory is the token stream. If the answer comes first, it's produced before any reasoning tokens exist to attend to, so the explanation becomes an after-the-fact justification.
-4. Attention compute grows with the square of context length, so prefill gets slower. And the KV cache grows linearly with context, so each request holds more GPU memory and fewer requests fit before memory runs out.
-5. Weights are frozen at inference, so new facts can only arrive through context. Few-shot examples work because attention routes information from them into the generation. Nothing was learned in the weights; it's retrieval plus routing inside the prompt.
+Text becomes token IDs, the IDs become vectors, the vectors flow through a stack of transformer blocks, each with attention and an MLP, the final vector becomes scores over the vocabulary, one token is sampled and appended, and the whole loop runs again.
+
+The query is what the token is looking for, the key is what it contains, and the value is what it will contribute. Each position scores its query against all earlier keys, softmaxes the scores into weights, and takes the weighted sum of the values. It's a learned, content-based routing table, recomputed in every layer.
+
+The only working memory is the token stream. If the answer comes first, it's produced before any reasoning tokens exist to attend to, so the explanation becomes an after-the-fact justification.
+
+Attention compute grows with the square of context length, so prefill gets slower. And the KV cache grows linearly with context, so each request holds more GPU memory and fewer requests fit before memory runs out.
+
+Weights are frozen at inference, so new facts can only arrive through context. Few-shot examples work because attention routes information from them into the generation. Nothing was learned in the weights; it's retrieval plus routing inside the prompt.
 
 </details>
 

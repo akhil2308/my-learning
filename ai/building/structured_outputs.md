@@ -1,4 +1,4 @@
-# Structured Outputs & Constrained Decoding
+# Structured Outputs and Constrained Decoding
 
 Getting a model to return output a program can parse, every time, and knowing what each method actually guarantees.
 

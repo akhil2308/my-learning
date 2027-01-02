@@ -224,8 +224,8 @@ Under the hood, RRF gives each document a score of one divided by a constant plu
 
 ## Resources
 
-- Video: https://www.youtube.com/watch?v=swvzKSOEluc
-- RAG architectures: https://humanloop.com/blog/rag-architectures
+- [Video](https://www.youtube.com/watch?v=swvzKSOEluc)
+- [RAG architectures](https://humanloop.com/blog/rag-architectures)
 
 ## Related
 

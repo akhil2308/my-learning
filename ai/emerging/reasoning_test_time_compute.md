@@ -1,4 +1,4 @@
-# Reasoning Models & Test-Time Compute
+# Reasoning Models and Test-Time Compute
 
 *The scaling story gained a second axis: instead of only training a bigger model, you let the same model think longer on each question.*
 
@@ -81,7 +81,7 @@ These compose. A reasoning model plus tools plus verification is the current cei
 
 **Don't pay the reasoning tax where it buys nothing.** Extraction, formatting and simple question answering rarely benefit. Measure it. The signature failure of this era is defaulting everything to the most expensive thinking setting.
 
-Imagine it is 2 a.m. and your p99 latency on the invoice endpoint has tripled since yesterday's deploy, with no code change in that node. The culprit is a config change that set the default effort to high for the whole graph. The fix is per-node routing, with effort set explicitly, and an alert on thinking tokens per request.
+Imagine it is 2 a.m. and your p ninety nine latency on the invoice endpoint has tripled since yesterday's deploy, with no code change in that node. The culprit is a config change that set the default effort to high for the whole graph. The fix is per-node routing, with effort set explicitly, and an alert on thinking tokens per request.
 
 *Pause here: for your supervisor graph, which nodes would you route to a reasoning model?*
 

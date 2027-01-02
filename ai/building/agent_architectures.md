@@ -40,12 +40,7 @@ The recipe card is your graph, tasting is the model reading tool results, counte
 
 Where it breaks: a real station chef remembers what the head chef meant last week. A worker agent knows only what's on its ticket, which is why handoffs matter so much.
 
-The spectrum below runs left to right, from fixed pipelines, deterministic and testable, through routers, tool loops and planners, to multi-agent systems, the most flexible and where errors compound most.
-
-```
-Workflow (fixed pipeline)  →  Router  →  Tool-loop agent (ReAct)  →  Planner  →  Multi-agent
-   deterministic, testable  ────────────────────────────────→   flexible, compounding error
-```
+The spectrum runs in one direction, from fixed pipelines, deterministic and testable, through routers, tool loops and planners, to multi-agent systems, the most flexible and where errors compound most.
 
 ## The types, from simple to deep
 

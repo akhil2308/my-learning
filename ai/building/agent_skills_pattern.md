@@ -36,7 +36,7 @@ A skill is a directory: `SKILL.md`, whose frontmatter holds a name and one-line 
 
 ### Progressive disclosure, in three levels
 
-The diagram shows cost by level. Level one is always in context, at roughly tens of tokens per skill. Level two loads on trigger, at roughly hundreds to low thousands of tokens. Level three is unbounded in size but never in context unless the procedure fetches it.
+Think about cost by level. Level one is always in context, at roughly tens of tokens per skill. Level two loads on trigger, at roughly hundreds to low thousands of tokens. Level three is unbounded in size but never in context unless the procedure fetches it.
 
 ```
 L1  name + description     always in context      ~tens of tokens each
@@ -77,9 +77,11 @@ Skills are curated, *shared* memory: written and reviewed by people, the same fo
 
 Fifty-five minutes, pass or fail. You need Python and an API key for a model that supports tool calling. You will build a tiny skill loader, measure what it saves, and then reproduce and fix the routing failure from the 2 a.m. hotfix story. Write predictions in `skills_lab.md` before each run.
 
-1. **Build the library and measure, 15 minutes.** Make a `skills/` folder with eight skills, each a directory holding a `SKILL.md` with a name, a one-line description and a body of a few hundred words. Use procedures from your own platform work: rollback, rotate a Redis password, write a Postgres migration, incident report, and so on. Include one called `deploy` and one called `deploy-hotfix`, with deliberately overlapping descriptions like "deploy a service" and "deploy a fix to a service". Build two system prompts: a stuffed one containing all eight bodies, and a level-one one containing only names and descriptions. Predict how many times smaller the level-one prompt is, then measure with the input token count your API reports.
-2. **Routing test, 25 minutes.** Give the agent one tool, `load_skill(name)`, that returns a skill's body. Write ten test requests, each with the skill you expect it to load, and include three urgent hotfix requests such as "prod is down, push the one-line fix in payments now". Run all ten, log which skill the agent loaded, and count correct picks. Predict the misroutes first.
-3. **Fix the descriptions, 15 minutes.** Rewrite only the two overlapping descriptions so each says when to use it and when not to, for example "use for urgent production fixes that must skip the full test run; not for normal releases". Change nothing else. Rerun the ten requests.
+**Build the library and measure, 15 minutes.** Make a `skills/` folder with eight skills, each a directory holding a `SKILL.md` with a name, a one-line description and a body of a few hundred words. Use procedures from your own platform work: rollback, rotate a Redis password, write a Postgres migration, incident report, and so on. Include one called `deploy` and one called `deploy-hotfix`, with deliberately overlapping descriptions like "deploy a service" and "deploy a fix to a service". Build two system prompts: a stuffed one containing all eight bodies, and a level-one one containing only names and descriptions. Predict how many times smaller the level-one prompt is, then measure with the input token count your API reports.
+
+**Routing test, 25 minutes.** Give the agent one tool, `load_skill(name)`, that returns a skill's body. Write ten test requests, each with the skill you expect it to load, and include three urgent hotfix requests such as "prod is down, push the one-line fix in payments now". Run all ten, log which skill the agent loaded, and count correct picks. Predict the misroutes first.
+
+**Fix the descriptions, 15 minutes.** Rewrite only the two overlapping descriptions so each says when to use it and when not to, for example "use for urgent production fixes that must skip the full test run; not for normal releases". Change nothing else. Rerun the ten requests.
 
 **Pass:** predictions written first. The level-one prompt is at least five times smaller than the stuffed prompt. Your log shows which requests misrouted in part 2, or states honestly that none did. After part 3, all ten requests load the expected skill, including all three hotfix cases.
 

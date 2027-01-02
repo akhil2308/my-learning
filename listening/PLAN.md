@@ -63,9 +63,9 @@ Draft on `feat/cloud-platforms`: `cloud/identity/identity_foundations.md`. Each 
 
 ## Phase 7: polish the 45 rewritten docs
 Do not rewrite them. Fix only what `check.py` reports without `--full`: mostly diagram blocks (delete them where the prose already says the same thing), stray symbols, and units written as "ms" or "GB". List failures with `python3 listening/check.py --summary`.
-- [ ] fundamentals
-- [ ] db
-- [ ] ai and python
+- [x] fundamentals
+- [x] db
+- [x] ai and python
 
 ## Not planned
 `interview/`, `README.md`, `CURRICULUM.md`, `GAP-MAP.md` and `system-design/my problem.md` are working notes, not lessons. Leave them unless the owner asks.

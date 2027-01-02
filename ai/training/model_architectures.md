@@ -1,4 +1,4 @@
-# Model Architecture Landscape: MoE, Multimodal, SSMs & Reading Model Cards
+# Model Architecture Landscape: MoE, Multimodal, SSMs and Reading Model Cards
 
 *Enough architecture literacy to read a model card or paper and predict cost, latency and behavior from the spec. Not enough to design networks, and that's the point.*
 
@@ -8,7 +8,7 @@ Almost every chat model today is built on the same basic design: a decoder-only 
 
 ## Why it matters: the problem
 
-Your team wants to self-host an open-weight model on your Kubernetes cluster to cut API costs. Someone finds a model card that says "400B total, 17B active" and says "great, it's basically a 17B model, it'll fit on one GPU." It does not. It needs the memory of a 400B model, roughly ten times what they budgeted. A week later, the same team picks a vision model for invoice extraction, and it misreads small line-item text because the images are being downscaled before the model ever sees them.
+Your team wants to self-host an open-weight model on your Kubernetes cluster to cut API costs. Someone finds a model card that says "400 billion total, 17 billion active" and says "great, it's basically a 17 billion model, it'll fit on one GPU." It does not. It needs the memory of a 400 billion model, roughly ten times what they budgeted. A week later, the same team picks a vision model for invoice extraction, and it misreads small line-item text because the images are being downscaled before the model ever sees them.
 
 Both mistakes come from reading the spec line without knowing what it implies. This doc is that translation layer, used whenever you pick a model to host, choose a cheap tier for a routing setup, or estimate the bill for image-heavy workloads.
 
@@ -16,11 +16,11 @@ Both mistakes come from reading the spec line without knowing what it implies. T
 
 Take the model card from the scenario and walk it line by line, the way you would in a design review.
 
-"Mixture-of-Experts, 400B total, 17B active." That means each token only runs through about 17 billion parameters, so per-token compute and decode speed are like a mid-size model. But all 400 billion parameters must sit in GPU memory, because any token might be routed to any expert. So speed tracks the small number and memory tracks the big one.
+"Mixture-of-Experts, 400 billion total, 17 billion active." That means each token only runs through about 17 billion parameters, so per-token compute and decode speed are like a mid-size model. But all 400 billion parameters must sit in GPU memory, because any token might be routed to any expert. So speed tracks the small number and memory tracks the big one.
 
 "GQA, 8 KV heads." Grouped-query attention, or GQA, means several query heads share one set of keys and values, so the KV cache per request is smaller. That leads to more concurrent requests per GPU.
 
-"Context 1M." That is the advertised window. The effective window is smaller, and you test it on your own task, as [context windows](../foundations/context_windows.md) explains.
+"Context 1 million." That is the advertised window. The effective window is smaller, and you test it on your own task, as [context windows](../foundations/context_windows.md) explains.
 
 "Vision-language." Images become tokens, so they cost money, and you need to check how the model handles resolution.
 
@@ -46,9 +46,9 @@ The trade you feel operationally: compute per token follows the active parameter
 
 There are quirks. Routing adds training instability, which needs load-balancing losses to keep experts evenly used. It adds slightly higher output variance, because routing is sensitive to tiny numeric differences, which is one reason temperature zero is not deterministic, covered in [sampling and decoding](../foundations/sampling_decoding.md). And serving needs expert parallelism, which is complex. Most frontier open-weight models are now MoE, and many closed frontier models reportedly are too. When a card says "A total, B activated", read it as speed of B and memory of A.
 
-*Pause here: you have one GPU with 80 gigabytes. Which fits better, a dense 30B model or an MoE with 120B total and 12B active?*
+*Pause here: you have one GPU with 80 gigabytes. Which fits better, a dense 30 billion model or an MoE with 120 billion total and 12 billion active?*
 
-The dense 30B. At 16-bit it needs about 60 gigabytes. The MoE needs memory for all 120 billion parameters, roughly 240 gigabytes at 16-bit, even though each token only uses 12 billion of them.
+The dense 30 billion. At 16-bit it needs about 60 gigabytes. The MoE needs memory for all 120 billion parameters, roughly 240 gigabytes at 16-bit, even though each token only uses 12 billion of them.
 
 ### Multimodal models
 
@@ -84,19 +84,11 @@ There is a related efficiency lineage inside transformers themselves: grouped-qu
 
 Bringing it together, here is how each common spec line translates.
 
-A dense 8B or 70B model needs memory of about two bytes per parameter at 16-bit, so roughly 16 gigabytes for 8B, or about half a byte to 0.6 bytes per parameter at 4-bit, and its speed follows its parameter count. An MoE with "A total, B active" has speed and cost like B and memory like A. GQA with eight KV heads means a smaller KV cache, so more concurrency, covered in the [inference docs](../inference/inference_internals.md). A context of 128 thousand or one million tokens is advertised, the effective number is smaller, and you test it, per [context windows](../foundations/context_windows.md). "Reasoning" or a thinking budget means a test-time compute model, covered in [reasoning and test-time compute](../emerging/reasoning_test_time_compute.md). Vision-language means image tokens cost money, so check resolution handling. And the license, whether Apache, community or custom, matters, because open-weight is not unrestricted.
+A dense 8 billion or 70 billion model needs memory of about two bytes per parameter at 16-bit, so roughly 16 gigabytes for 8 billion, or about half a byte to 0.6 bytes per parameter at 4-bit, and its speed follows its parameter count. An MoE with "A total, B active" has speed and cost like B and memory like A. GQA with eight KV heads means a smaller KV cache, so more concurrency, covered in the [inference docs](../inference/inference_internals.md). A context of 128 thousand or one million tokens is advertised, the effective number is smaller, and you test it, per [context windows](../foundations/context_windows.md). "Reasoning" or a thinking budget means a test-time compute model, covered in [reasoning and test-time compute](../emerging/reasoning_test_time_compute.md). Vision-language means image tokens cost money, so check resolution handling. And the license, whether Apache, community or custom, matters, because open-weight is not unrestricted.
 
 Quick reference:
 
-| Spec line | What it tells you |
-|---|---|
-| Dense 8B / 70B | memory ≈ 2 bytes × params (fp16) or ~0.5–0.6 bytes × params (4-bit); speed ∝ params |
-| MoE "A total, B active" | speed/cost ≈ B, VRAM ≈ A |
-| GQA, kv_heads=8 | smaller KV cache → more concurrency (`../inference/`) |
-| Context 128k/1M | advertised; effective is less — test (`../foundations/context_windows.md`) |
-| "Reasoning" / thinking budget | test-time compute model (`../emerging/reasoning_test_time_compute.md`) |
-| Vision-language | image tokens = cost; check resolution handling |
-| License (Apache/community/custom) | open-weight ≠ unrestricted — read it |
+A dense model of 8 or 70 billion parameters needs about two bytes per parameter in 16 bit, or about half a byte in 4 bit, and speed follows the parameter count. For a mixture of experts listed as a total and an active count, speed and cost follow the active count while video memory follows the total. Grouped query attention with a small number of key value heads means a smaller cache and more concurrency. An advertised context of 128 thousand or a million is not the effective one, so test it, as the context windows doc explains. A reasoning or thinking budget means the test time compute model applies. For vision language models, image tokens are a cost, so check how resolution is handled. Finally, read the license, whether Apache, community or custom, because open weight does not mean unrestricted.
 
 ## Practice rep (55 min, pass/fail)
 
@@ -112,8 +104,8 @@ Fifty-five minutes, pass or fail. This one is spec reading turned into numbers. 
 
 ## Self-check (5 questions, answers at bottom)
 
-1. A card says "400B total, 17B active." What does each number tell you, and why is this model awkward to self-host?
-2. You have one 80 gigabyte GPU. Which fits better, a dense 30B model or an MoE with 120B total and 12B active, and why?
+1. A card says "400 billion total, 17 billion active." What does each number tell you, and why is this model awkward to self-host?
+2. You have one 80 gigabyte GPU. Which fits better, a dense 30 billion model or an MoE with 120 billion total and 12 billion active, and why?
 3. Why do image inputs cost a lot of tokens, and why does a vision model misread small print on downscaled pages?
 4. What do state-space models gain over attention, what do they give up, and where did the field land?
 5. Name three roles for small language models, and the one-line pattern that sums them up.
@@ -123,7 +115,7 @@ Fifty-five minutes, pass or fail. This one is spec reading turned into numbers. 
 <details><summary>Answers</summary>
 
 1. Each token only runs through about 17 billion parameters, so compute and decode speed are like a mid-size model. But all 400 billion must sit in GPU memory, because any token might go to any expert. You pay the memory bill of the total size and get the speed of the active size, which suits big provider fleets and not a small cluster.
-2. The dense 30B. At 16-bit it needs about 60 gigabytes. The MoE needs memory for all 120 billion parameters, roughly 240 gigabytes at 16-bit, even though each token uses only 12 billion of them.
+2. The dense 30 billion. At 16-bit it needs about 60 gigabytes. The MoE needs memory for all 120 billion parameters, roughly 240 gigabytes at 16-bit, even though each token uses only 12 billion of them.
 3. In the dominant late-fusion pattern, a vision encoder turns the image into token-like embeddings that the language model attends over like text, so images are just more tokens, and they cost money. If the page is shrunk before encoding, fine detail is lost before the model sees it. Tiling the page into crops is the fix, not a different prompt.
 4. They carry a fixed-size state forward, so memory doesn't grow with sequence length, compute grows only linearly, and there's no KV-cache blowup. The catch is that the fixed state must compress history, so precise long-range recall suffers. The field landed on hybrids: mostly state-space or linear-attention layers with periodic full-attention layers.
 5. The cheap tier in routing and cascades, on-device and edge inference, fine-tuning targets, and specialist agent workers. The pattern: the frontier model designs the workflow, and small models run the volume.
