@@ -62,7 +62,7 @@ Here's how the parts map. The cabinet folders are B-tree pages, and walking to a
 
 Where the analogy breaks: real B-trees also keep a log, the WAL, so they aren't purely "walk to the drawer." And on solid-state drives random access is far cheaper than walking, so the gap there is more about page churn and wear than physical distance.
 
-Here is both engines side by side. On the LSM side, a write goes into the memtable, backed by a WAL, the memtable flushes sequentially into L0 SSTables, and compaction pushes data down to L1 and L2. A read checks the memtable, then consults Bloom filters to skip files at each level. On the B-tree side, a write goes to the WAL and then modifies a page in place, and a read is a single root-to-leaf descent of three or four pages to one location.
+Here are both engines side by side. On the LSM side, a write goes into the memtable, backed by a WAL, the memtable flushes sequentially into L0 SSTables, and compaction pushes data down to L1 and L2. A read checks the memtable, then consults Bloom filters to skip files at each level. On the B-tree side, a write goes to the WAL and then modifies a page in place, and a read is a single root-to-leaf descent of three or four pages to one location.
 
 ## The types, from simple to deep
 
