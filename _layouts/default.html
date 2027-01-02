@@ -11,7 +11,7 @@
 <main>{{ content }}</main>
 {% else %}
 <header class="bar" aria-hidden="true">
-  <a href="{{ '/' | relative_url }}">All docs</a>
+  <a href="{{ '/' | relative_url }}#{{ page.path | split: '/' | first }}">All docs</a>
   <button id="mode" type="button" hidden>Show code</button>
 </header>
 <main><article id="doc">{{ content }}</article></main>
