@@ -119,7 +119,7 @@ def main():
     files = [Path(a).resolve() for a in args]
     if summary and not files:
         files = sorted(p for p in ROOT.rglob("*.md") if p.name not in SKIP
-                       and not {".git", ".github", "listening"} & set(p.relative_to(ROOT).parts))
+                       and not {".git", ".github", "listening", "_site"} & set(p.relative_to(ROOT).parts))
     if not files:
         sys.exit(__doc__)
     bad = 0
