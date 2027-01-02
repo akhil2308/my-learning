@@ -22,3 +22,8 @@ img{max-width:100%}hr{border:0;border-top:1px solid var(--line);margin:2em 0}
 .pager a{flex:1;padding:12px;border:1px solid var(--line);border-radius:6px;text-decoration:none}.pager .next{text-align:right}
 .pager small{display:block;color:var(--dim)}
 [hidden]{display:none!important}
+details{border:1px solid var(--line);border-radius:6px;margin:12px 0;padding:0 14px}
+summary{font-family:system-ui,sans-serif;font-size:1.15rem;font-weight:600;padding:12px 0;cursor:pointer;min-height:44px}
+summary:focus-visible{outline:3px solid var(--link);outline-offset:2px}
+details h3{margin:1.2em 0 0}
+.resume a{display:block;font-family:system-ui,sans-serif;font-size:1rem;padding:12px 14px;border:1px solid var(--line);border-radius:6px;background:var(--soft);text-decoration:none}

@@ -1,5 +1,11 @@
 # My Learning
 
+## [Open the listening site](https://akhil2308.github.io/my-learning/)
+
+Every doc in this repo as a web page, made for Edge Read Aloud: open a topic, pick a doc and press play. Code and diagrams are hidden until you ask for them.
+
+Jump to a topic: [AI concepts](https://akhil2308.github.io/my-learning/#ai-concepts) · [System design](https://akhil2308.github.io/my-learning/#system-design) · [Cloud](https://akhil2308.github.io/my-learning/#cloud) · [Coding](https://akhil2308.github.io/my-learning/#code) · [Databases](https://akhil2308.github.io/my-learning/#db) · [Fundamentals](https://akhil2308.github.io/my-learning/#fundamentals) · [AI engineering](https://akhil2308.github.io/my-learning/#ai) · [Interview](https://akhil2308.github.io/my-learning/#interview) · [Python](https://akhil2308.github.io/my-learning/#python)
+
 Personal learning vault: DSA practice, system design, backend engineering, and AI/LLM engineering. Organized as a curriculum, not just a pile of notes.
 
 ---
@@ -7,18 +13,17 @@ Personal learning vault: DSA practice, system design, backend engineering, and A
 ## Repository Map
 
 ```
+├── ai-concepts/                  # How modern AI works, foundations to safety
+├── ai/                           # AI engineering deep dives
+├── system-design/                # System design curriculum, including security/
+├── cloud/                        # AWS, Azure and GCP compared
+├── code/                         # DSA technique guides
+├── db/                           # Database internals
+├── fundamentals/                 # OS, concurrency, networking, machine
+├── interview/                    # Interview preparation
+├── python/                       # Python tooling notes
 ├── leveling-system.json          # 6-level gamified LeetCode curriculum
-├── leveling-system-solutions/    # Solved problems (brute-force + optimized versions)
-├── code/                         # DSA technique cheatsheets
-│   └── technique/
-├── system-design/                # System design curriculum
-│   ├── requests/                 # Request management at scale
-│   ├── compute/                  # Scaling compute
-│   ├── data/                     # Distributed data & coordination
-│   └── resilience/               # DR & capacity planning
-├── security/                     # Security curriculum
-├── ai/                           # AI/LLM engineering
-└── python/                       # Python tooling notes
+└── leveling-system-solutions/    # Solved problems
 ```
 
 ---
@@ -92,11 +97,11 @@ Then everything else hangs off those.
 
 ---
 
-## Security — `security/`
+## Security — `system-design/security/`
 
-- [authn_authz](security/authn_authz.md) — password hashing, sessions vs JWT, OAuth2/OIDC+PKCE, RBAC→ABAC→ReBAC, the BOLA rule
-- [web_api_attacks](security/web_api_attacks.md) — injection family, XSS, CSRF, SSRF, mass assignment, supply chain (attack→defense table)
-- [infrastructure_security](security/infrastructure_security.md) — practical crypto map, TLS/mTLS, secrets lifecycle, network/container/K8s/cloud hardening
+- [authn_authz](system-design/security/authn_authz.md) — password hashing, sessions vs JWT, OAuth2/OIDC+PKCE, RBAC→ABAC→ReBAC, the BOLA rule
+- [web_api_attacks](system-design/security/web_api_attacks.md) — injection family, XSS, CSRF, SSRF, mass assignment, supply chain (attack→defense table)
+- [infrastructure_security](system-design/security/infrastructure_security.md) — practical crypto map, TLS/mTLS, secrets lifecycle, network/container/K8s/cloud hardening
 
 ---
 
@@ -106,7 +111,7 @@ Then everything else hangs off those.
 - [llm-fine-tuning](ai/llm-fine-tuning.md) — fine-tuning pipeline
 - [AWQ & GPTQ](ai/AWQ%20&%20GPTQ.md) — quantization
 
-Planned: agent architectures, LLM/agent security (prompt injection, tool-use risks), inference & serving (vLLM, batching, KV cache), evals.
+Agents, inference and serving, evals and agent security are covered in `ai-concepts/`, starting with the [glossary](ai-concepts/10-landscape/02_glossary.md) or [what an agent is](ai-concepts/07-agents/01_what_an_agent_is.md).
 
 ---
 

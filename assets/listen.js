@@ -3,6 +3,8 @@
 (function () {
   var doc = document.getElementById('doc'), btn = document.getElementById('mode');
   if (!doc || !btn) return;
+  try { localStorage.setItem('last', JSON.stringify({ url: location.pathname, title: document.title })); } catch (e) {}
+
   var listening = true;
   try { listening = localStorage.getItem('listen') !== 'off'; } catch (e) {}
 
