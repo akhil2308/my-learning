@@ -162,6 +162,12 @@ The symptom is half a story in each trace. The mechanism is context not passed w
 
 The symptom is customer details visible in a dashboard. The mechanism is content capture left on. The fix is to turn it off, redact in the collector, purge what was stored and restrict access.
 
+### A first week plan
+
+If a service has no tracing at all, do not try to capture everything. On the first day, add one span per model call with model, tokens, latency and errors. Next, wrap tool calls and retrieval, and join them under a parent for the run. Then put the trace identifier into your responses and logs. Only after that build a dashboard, with four charts: errors, latency, tokens and cost, and runs that hit a limit.
+
+Content capture and judge scoring come later, once someone has agreed who may read what.
+
 ## Questions to answer out loud
 
 Why is ordinary monitoring insufficient here?

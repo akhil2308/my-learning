@@ -148,6 +148,14 @@ The symptom is a faithful and outdated answer. The mechanism is stale sources. T
 
 The symptom is "done" with nothing done. The mechanism is a swallowed tool error. The fix is clear errors and confirmation from system state.
 
+### The order to work in
+
+If you inherit a system that makes things up, resist changing the model first. Collect twenty bad answers. Label each as missing evidence, wrong evidence, misread evidence, invented identifier or false report of an action. Count the labels.
+
+The largest pile tells you where to spend the week. Missing and wrong evidence are retrieval and data work. Misreading calls for quotes and a support check. Invented identifiers call for validation in code. False reports call for fixing how tool errors return. Each is a different job, and a single instruction to be accurate does none of them.
+
+Then keep those twenty as tests.
+
 ## Questions to answer out loud
 
 Why do models state false specifics confidently?
