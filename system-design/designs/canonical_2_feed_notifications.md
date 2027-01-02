@@ -1,95 +1,179 @@
-# Canonical Design 2: News Feed + Notification System — both are fan-out problems; the answer is always "hybrid, split by cardinality"
+# Design Two: A News Feed and a Notification System
 
-**Level 13 · The Arena · Session 24 · [INTERVIEW-CRITICAL]**
+## In one breath
 
-## TL;DR
+Both are the same question. One thing happens and many people care. Do you do the work when it happens, or when each person looks? The usual answer is both, split by how many people are involved.
 
-- Both designs are the same underlying question — **one event, N interested parties: do you do the work on write, on read, or split?** Learn the fan-out vocabulary once, deploy it twice.
-- Feed: **fan-out-on-write** (push to follower feed caches at post time — fast reads, write amplification) vs **fan-out-on-read** (assemble at request time — no write amp, slow reads). The senior answer is the **celebrity hybrid**: push for normal users, pull for high-follower accounts, merge at read.
-- Numbers that force the design: 10M DAU, avg 200 follows, celebrity = 10M followers. One celebrity post under pure push = 10M cache writes; one page load under pure pull = merge 200 timelines. Neither survives alone.
-- Notifications: a **pipeline, not a service** — ingest event → preference/dedup/rate-limit filter → template render → per-channel delivery workers (push/email/SMS) with per-channel retry + idempotency. The hard 20%: dedup, batching ("7 people liked…"), user rate caps, and delivery-status tracking.
-- Both lean on infrastructure you've already got docs for: Kafka for the event spine (`../data/event_driven_kafka.md`), Redis lists/zsets for feed caches, idempotency keys for delivery (`../data/idempotency_retries.md`).
+## The problem it solves
 
-## Mental Model
+You open an app and expect the latest posts from everyone you follow, in under a second. Behind that screen might be two hundred accounts. Meanwhile one famous account posts, and ten million people should be able to see it.
 
-```mermaid
-flowchart TD
-    subgraph feed ["Feed: hybrid fan-out"]
-        POST["user posts"] --> KAF["Kafka: post-events"]
-        KAF --> FO["fan-out workers"]
-        FO -- "author is normal\n(≤~10k followers)" --> PUSH["push post_id into each\nfollower's Redis feed list"]
-        FO -- "author is celebrity" --> SKIP["skip — mark in\ncelebrity index"]
-        READ["GET /feed"] --> MERGE["merge: my pushed list\n+ pull recent posts from\ncelebrities I follow"] --> HYD["hydrate ids → posts\n(cache) → rank"]
-    end
-    subgraph notif ["Notifications: pipeline"]
-        EV["events (like, reply,\norder-shipped)"] --> ING["ingest → Kafka"]
-        ING --> FIL["filter: prefs, dedup,\nrate caps, batching window"]
-        FIL --> RT["render templates"]
-        RT --> CH1["push worker (APNs/FCM)"] & CH2["email worker"] & CH3["SMS worker"]
-        CH1 & CH2 & CH3 --> ST["delivery status store\n+ idempotency keys"]
-    end
-```
+Notifications have the same shape with an added danger. Send too few and people miss things. Send too many, or the same one twice, and they switch you off.
 
-## What Actually Happens
+You meet this pattern in activity feeds, dashboards that gather from many services, order updates and any event that many parts of a system must react to.
 
-### Design A — news feed
+## Building the picture
 
-1. **Requirements:** follow graph, post, personalized reverse-chron(-ish) feed; p99 feed load <200 ms; 10M DAU, ~1 post/user/day (~115/s avg, 10× peak), ~10 feed loads/user/day (~1.2k/s, this is **read-heavy but write-amplified** — the interesting kind). Consistency: your own post appears instantly to *you* (read-your-writes); followers within seconds is fine — say this eventual-consistency call out loud ([consistency_models.md](../data/consistency_models.md) discipline).
-2. **The core decision.** Pure fan-out-on-read: feed load = fetch 200 followees' recent posts, merge, rank — 200 random reads per page load × 1.2k/s = the DB dies; caching helps but the merge stays hot. Pure fan-out-on-write: post → insert post_id into every follower's precomputed feed (Redis list, capped ~800 entries) — reads become one list fetch (fast!), but a 10M-follower account turns one post into 10M writes over minutes (stale + queue-clogging). **Hybrid:** fan-out-on-write for authors under a follower threshold (~10k), fan-out-on-read for the few thousand celebrity accounts; read path = `my pushed list ∪ recent posts of celebrities I follow`, merged and ranked. Work scales with the *median* case, celebrities cost per-reader-merge only.
-3. **Write path mechanics:** post lands in Postgres (source of truth) + Kafka event; fan-out workers consume, look up follower lists (sharded, cached), `LPUSH + LTRIM` into follower feed caches. Idempotent by post_id (workers will redeliver — [at-least-once, as always](../data/idempotency_retries.md)). Feed caches are **disposable derived data** — rebuildable from the graph + posts, which is what makes Redis acceptable here (cache posture, [redis_internals.md](../../db/redis_internals.md)).
-4. **Read path mechanics:** fetch my feed list (ids) → hydrate from post cache (multi-get; misses → DB) → light ranking → return page + cursor. Cursor = (timestamp, post_id) keyset pagination, never OFFSET ([storage doc's index logic](../../db/postgres_internals_1_storage.md) applies).
-5. **Failures to volunteer:** fan-out lag (feed staleness — measurable, alertable: consumer lag); a user with a cold/empty cache (fallback to on-read assembly — the pull path *is* your recovery path, a hidden benefit of hybrid); hot post hydration (one viral post_id in every feed → post cache replication, not sharding — same lesson as [the viral short link](canonical_1_shortener_ratelimiter.md)).
+Begin with the simplest feed. When a user opens the app, fetch recent posts from everyone they follow, merge them by time and show the top. This is fan out on read. Fan out means one thing turning into many. Writing is cheap. Reading is expensive, two hundred lookups per screen, on the most frequent action in the product.
 
-### Design B — notification system
+Flip it. When someone posts, immediately add the post's identifier into a ready made list for each follower. Opening the app is now one lookup. This is fan out on write.
 
-1. **Requirements:** multiple triggers (social, transactional), multiple channels (push/email/SMS/in-app), user preferences + quiet hours, no duplicates, no spamming (rate caps + batching), delivery tracking. Scale: say 50M notifications/day ≈ 600/s avg — the pipeline is throughput-boring; **the design is all in the semantics**.
-2. **Ingest:** producers emit domain events to Kafka; the notification service owns turning *events* into *notifications* (decoupling: order-service doesn't know about push tokens). One topic per event class; partition by user_id → per-user ordering for free ([Kafka partitioning](../data/event_driven_kafka.md)).
-3. **The filter stage is the product:** per-user preferences (channel opt-ins, quiet hours — a Postgres row, cached), **dedup** (event_id idempotency + semantic dedup "already notified about this comment thread in the last hour"), **rate cap** (token bucket per user per channel — [the same Lua bucket from session 23](canonical_1_shortener_ratelimiter.md)), and **batching**: hold social events in a short window (Redis zset per user, flushed by timer) to emit "Priya and 6 others liked your post" instead of 7 pings. Transactional events (OTP, order-shipped) bypass batching entirely — say this split explicitly.
-4. **Delivery:** per-channel worker pools consuming per-channel queues — isolation so an APNs slowdown doesn't back up email ([bulkheads, backpressure_load_shedding.md](../requests/backpressure_load_shedding.md)); provider calls wrapped in retries with idempotency keys; hard bounces/token-invalidations fed back to prune the target list. Delivery status (sent/delivered/opened) written to a tracking store — it powers both "don't re-send" and the metrics that prove the system works.
-5. **Failures to volunteer:** provider outage (queue depth grows → shed lowest-priority class first — marketing before OTP, priority queues); duplicate delivery on worker crash (at-least-once + provider idempotency keys; for SMS/OTP prefer at-most-once and say why: duplicate OTP costs money and trust, lost OTP has a user-visible retry path); thundering herd from a bulk trigger ("everyone you know joined!") — pre-shard the blast into paced batches.
+Now the famous account. Ten million followers means ten million list insertions for one post. Queues back up, and followers see it minutes late.
 
-## The Opinionated Take
+So combine them. Ordinary accounts push on write. Very large accounts do not push at all. When you open your feed, the system takes your ready made list and pulls recent posts from the few large accounts you follow, then merges. This is the hybrid.
 
-- **Say "hybrid" early and derive it, don't arrive at it.** The fan-out trade is famous; the differentiation is showing the *threshold arithmetic* (10k followers × 115 posts/s vs merge cost per read) rather than reciting "Twitter does hybrid."
-- **Feeds are derived data; treat the cache as rebuildable or you'll design it as a database** — wrong durability posture, wrong failure story. The pull path doubles as disaster recovery; design it in.
-- **In notifications, fight for the boring split: transactional ≠ engagement.** Different latency (seconds vs whenever), different loss tolerance (never vs meh), different batching (no vs yes), different queues. Most real-world notification incidents are these two classes sharing a pipe.
-- Where the hybrid advice breaks: small networks (≤1M users, follower counts bounded) — pure fan-out-on-write is simpler and fine; and pure-algorithmic feeds (TikTok-style, no follow graph) are a ranking-service problem where fan-out vocabulary barely applies. Recognize the prompt before deploying the pattern.
+Where should the line be? Reason it out. Suppose your workers can do fifty thousand list insertions a second and you want a post visible within thirty seconds. That is one and a half million insertions per post, if nothing else is posting. Since many posts arrive at once and share that budget, the practical line is far lower, perhaps tens of thousands of followers. Show the arithmetic; do not just say a number.
 
-## Interview Ammo
+Now notifications. An event arrives, such as a reply. Before sending anything, ask: does this person want it, on which channel, have they already been told, and have they had too many today? Then write the message and hand it to a worker for push, email or text message. Each channel has its own queue, so a slow email provider does not delay text messages.
 
-1. **"Fan-out on write or read?"** — Derive both costs with the celebrity number, land on hybrid with an explicit threshold, note the pull path doubles as cold-cache recovery. This is *the* question; the derivation is the answer.
-2. **"How does a new post reach followers — walk the pipeline."** — Postgres commit → Kafka → fan-out workers (idempotent, lag-monitored) → follower Redis lists → read-time merge with celebrity pull + hydration. Bonus: name the staleness SLO and where you'd measure it.
-3. **"How do you prevent notification spam?"** — Three mechanisms, in order: preferences/quiet hours (product), per-user-per-channel token bucket (rate), batching window with digest rendering (aggregation) — plus the transactional bypass.
-4. **"Exactly-once notifications?"** — At-least-once pipeline + event-id dedup + provider idempotency keys ≈ exactly-once effect; for OTP/SMS flip to at-most-once and justify by cost asymmetry. (Straight application of [idempotency_retries.md](../data/idempotency_retries.md) — cite the two-generals point if pushed.)
-5. **"A celebrity with 50M followers posts during peak. What breaks and what saves you?"** — Nothing fans out (they're on the pull path — that's the point); the risk moves to read-side: post-cache hot key (replicate the cache entry) and ranking merge cost (bounded: one extra zset read per feed load per followed celebrity).
+Follow one ordinary post. Priya, who has three hundred followers, posts a photo. The post is saved and an event goes out. A worker reads the three hundred follower identifiers and adds the post to their lists. When Bala opens the app, his list already contains it.
 
-## Practice Rep (60 min, pass/fail)
+Now a star with ten million followers posts. The post is saved, and no lists are touched. When Bala, who follows the star, opens the app, the system reads his list, also reads the star's few latest posts from a cache, merges the two by time and shows the result.
 
-Simulator round, then a numbers drill:
+Then the like. Bala likes Priya's photo. An event goes to the notification service. Priya allows push alerts. Nothing like it was sent in the last hour, so it waits a short while. Six more likes arrive, and one alert goes out naming Bala and six others.
 
-1. **35 min: full feed design** against [`System Design Challenge Simulator.md`](../System%20Design%20Challenge%20Simulator.md) with escalations — demand it throws you: "celebrity posts during World Cup final," "fan-out workers 20 min behind," "user reports missing post." Record yourself.
-2. **15 min: notification lightning design** — whiteboard the pipeline stages from memory with the transactional/engagement split and all three anti-spam mechanisms.
-3. **10 min: self-grade.** Checklist: fan-out threshold derived with arithmetic (not asserted)? feed cache declared derived/rebuildable? staleness SLO named? notif pipeline shows dedup + rate cap + batching as separate boxes? OTP delivery-semantics exception stated?
+## The mental model
 
-**Pass:** recording includes the threshold arithmetic and answers all three escalations without stalling; checklist ≥4/5.
-**Fail:** "hybrid because Twitter" without the derivation, or a notification design where dedup/batching/rate-limiting are one hand-waved box.
+Think of newspapers and notice boards.
 
-## Self-Check (5 questions, answers at bottom)
+Delivering a newspaper to every subscriber's door is push: more work for the sender, instant for the reader. A notice board is pull: posted once, and readers walk over. A village paper delivers to every door. An announcement for a whole city goes on a board.
 
-1. Derive: at what follower count does fan-out-on-write stop making sense, given fan-out workers can sustain ~50k feed-cache writes/s and you want post-visibility within 30 s?
-2. Why is the feed cache's data-loss story completely different from the notification tracking store's?
-3. A user opens the app and their feed is empty (cache lost). What's the graceful path and why does hybrid make it cheap?
-4. Why partition the notification Kafka topics by user_id?
-5. Your PM wants read receipts to trigger "seen" notifications at feed-scroll speed. What breaks in the current design, and what's the honest counter-proposal?
+The notification side is like a good personal assistant, who collects small messages, drops repeats, holds the minor ones until a convenient time and interrupts only for what is urgent.
 
----
+The picture breaks with ranking. A newspaper is the same for everyone, and your feed is sorted for you.
 
-<details><summary>Answers</summary>
+The takeaway line is this. Do the work where the multiplication is smallest.
 
-1. Budget = 50k writes/s × 30 s = 1.5M cache writes per post before visibility SLO blows. So accounts above ~1–1.5M followers must be on the pull path; in practice you set the threshold far lower (~10k–100k) because many posts fan out *concurrently* and the budget is shared. The point is showing the arithmetic shape: threshold = (worker throughput × SLO) / concurrent posts.
-2. The feed cache is derived data — rebuildable from posts + graph, so losing it costs latency, not truth; `allkeys-lru` eviction is fine. Delivery tracking is a record of side effects that already happened (emails sent) — losing it causes duplicate sends and broken "don't re-notify" logic; it needs store-posture durability.
-3. Detect empty/cold list → assemble on-read (fetch followees' recent posts, merge, rank) → serve → repopulate the cache in the background. Hybrid makes it cheap because the on-read merge path already exists and is exercised daily for celebrities — it's tested recovery, not an emergency code path.
-4. Per-user ordering (state changes like "read" vs "new" arrive in order), locality for the batching window (all of a user's events hit the same consumer, so the zset lives on one worker's shard), and natural parallelism scaling with users.
-5. "Seen" events are ~feed-load × page-size scale (10–100× notification volume) flowing into a pipeline sized for 600/s, and batching semantics are wrong for presence-like signals. Counter-proposal: read receipts are ephemeral presence state (in-app websocket/last-read cursor, `../requests/async_request_patterns.md`), not notifications; only digest-worthy aggregates ("your post hit 1k views") enter the notification pipeline.
+## The types, going deeper
 
-</details>
+### Feed requirements and numbers
+
+Take ten million daily users, one post each per day and ten feed loads each. That is a little over a hundred posts a second and about twelve hundred feed loads a second, with peaks several times higher. Ask whether the order is by time or ranked, and how fresh it must be.
+
+Say your consistency choice out loud. Your own post should appear to you at once. Others may see it a few seconds later.
+
+### The write path
+
+The post is saved in the database, which is the truth. An event goes onto Kafka. Workers read it, look up followers and add the post identifier to each follower's list in Redis, trimming it to a few hundred entries.
+
+Saving the post and publishing the event must not drift apart, so use an outbox: write both in one transaction and publish afterwards. Workers may see an event twice, so adding the same post again must do nothing, for example by using a sorted set keyed by post identifier.
+
+**When to pick push.** Accounts with modest followings.
+
+**What it costs.** Memory and write work, some of it for users who never open the app. Many systems skip pushing to long inactive users.
+
+**How it fails.** Workers fall behind and feeds go stale. Watch consumer lag and the age of the oldest event.
+
+### The read path
+
+Read your list of identifiers, fetch the posts in one batch from a cache, merge in the large accounts, rank lightly and return a page. For the next page, use a cursor, meaning "older than this post," not a page number. With page numbers, new posts shift everything and the reader sees repeats.
+
+Pause here. Your cached list is lost. Is that a disaster? No. It is derived data. Build it again by pulling from followed accounts, which is the same code the large accounts already use. Your normal path doubles as your recovery path.
+
+**How it fails.** Many users rebuild at once after a cache restart and overload the database. Limit concurrent rebuilds.
+
+### Where hybrid is the wrong answer
+
+A small network with bounded follower counts can simply push. A feed chosen mostly by an algorithm, not by who you follow, is a ranking problem, and fan out is a small part of it. Recognise which question was asked.
+
+### The notification pipeline
+
+Services publish events about what happened. The notification service alone decides what message that becomes. The order service should know nothing about device tokens.
+
+Partition the event stream by user, so one user's events arrive in order and reach the same worker.
+
+### Filtering and grouping
+
+Check preferences and quiet hours. Drop duplicates by event identifier, and also by meaning, such as one alert per comment thread per hour. Cap messages per user per channel with a token bucket. Group small social events over a short window, so the user gets "Priya and six others liked your post."
+
+Urgent transactional messages, such as a one time code or a fraud alert, skip grouping and quiet hours. Say this split early.
+
+**What it costs.** State per user, and a delay for grouped messages.
+
+**How it fails.** The grouping worker crashes and the held events vanish, so keep the window in a durable store.
+
+### Delivery
+
+Each channel has its own queue and workers. Retry with growing delays. Remove device tokens and addresses that the provider says are dead. Record what was sent.
+
+A worker can crash after the provider accepted a message and before you recorded it. Use the provider's deduplication feature if it has one. Otherwise choose: a possible duplicate, or a possible loss. For a login code, a second copy is a small annoyance and a missing one locks the user out, but paid text messages also cost money. State the choice and why.
+
+### Overload and blasts
+
+A campaign to every user must be fed in slowly, in batches, in a lower priority queue. During a provider outage, drop or delay marketing first and never let it sit in front of security messages.
+
+### How to say it in the room
+
+Name both costs before you name the answer: "Pull makes every read do two hundred lookups. Push makes one famous post do ten million writes. So I split by follower count." Then give the arithmetic for the line, and say you would tune it from measured lag.
+
+For notifications, say early that transactional and engagement messages differ in urgency, in how much loss is acceptable and in whether they may be grouped. Give them separate queues.
+
+Also say what you would measure: time from post to appearing in a follower's feed, the slow percentile of feed loads, queue lag for each channel and the share of messages dropped as duplicates or over the cap. A design with a stated freshness target sounds like something you have run.
+
+### Where people get confused
+
+Ranking and fan out are different problems. Fan out decides which posts are candidates. Ranking decides their order. Do not solve both at once unless asked.
+
+Delivered is not seen. A provider accepting a push message does not mean a phone showed it. Record the states you can actually observe, and do not promise more to the product team.
+
+A queue is not a guarantee by itself. Without deduplication at the consumer, a restart repeats messages, and without a dead letter queue, one bad event can block the ones behind it in the same partition.
+
+### Delivery tracking and preferences
+
+Keep a small record for each notification: who, what, which channel, its state and when. It prevents repeats, answers "why did I get this?" and shows whether a channel is failing. Decide how long to keep it, because it grows with every message.
+
+Preferences change rarely and are read for every message, so cache them. But when a user switches a channel off, they expect it to stop at once, so clear the cached entry when they change it. Also check the preference again just before sending a message that has been held for grouping, since it may have changed while waiting.
+
+## In the real world
+
+An account of Twitter's timeline design describes inserting each tweet identifier into followers' lists held in Redis, capped at about eight hundred entries, and rebuilding a lost list from permanent storage. It reports that very popular accounts could mean tens of millions of insertions, and that the answer was to stop fanning those out and merge them at read time.
+
+## Questions to sit with
+
+One. A celebrity posts during a major match. What is under strain?
+
+Answer: Not the fan out, since they are on the pull path. The strain is reading that one post millions of times. Copy it into several caches and let one request refill it.
+
+Two. Fan out workers are twenty minutes behind.
+
+Answer: Check whether arrivals rose or processing slowed. Add consumers if there are spare partitions, and temporarily raise the share handled by pull.
+
+Three. A user reports a missing post from a friend.
+
+Answer: Check it exists in the database, then whether the event was published and processed, then the follower list used at that time, and finally ranking or trimming.
+
+Four. A user unfollows someone and still sees their posts.
+
+Answer: The identifiers are already in the list. Filter at read time against current follows, and clean the list in the background.
+
+Five. Users receive the same alert three times.
+
+Answer: Redelivery without a deduplication check. Record a key made of event, user and channel before sending, with a unique constraint.
+
+Six. A product manager wants an alert each time anyone views a post.
+
+Answer: That is a hundred times more events than the pipeline was built for, and users would mute it. Offer a live counter in the app and a daily summary.
+
+Seven. Which of the feed cache and the send record may be lost?
+
+Answer: The feed cache, because it can be rebuilt. The send record describes things that already happened, and losing it causes repeat messages.
+
+## Practice
+
+**Task one, thirty five minutes, record yourself.** Design the feed, then answer three surprises: a celebrity post, lagging workers and a missing post. **Pass:** you derive the follower threshold with arithmetic. **Fail:** "use hybrid because big companies do."
+
+**Task two, fifteen minutes.** Draw the notification stages from memory. **Pass:** preferences, deduplication, rate cap and grouping are separate, and urgent messages bypass grouping. **Fail:** one box labelled "notification service."
+
+**Task three, thirty minutes.** Build a tiny push feed with Redis sorted sets and deliver the same event twice. **Pass:** the feed shows the post once. **Fail:** it appears twice.
+
+## Related docs
+
+- [Kafka internals](../data/event_driven_kafka.md)
+- [Idempotency and retries](../data/idempotency_retries.md)
+- [Consistency models](../data/consistency_models.md)
+- [Design one: shortener and rate limiter](canonical_1_shortener_ratelimiter.md)
+- [System design challenge simulator](../System%20Design%20Challenge%20Simulator.md)
+
+## Sources
+
+- [The architecture Twitter uses to deal with 150 million active users, High Scalability](https://highscalability.com/the-architecture-twitter-uses-to-deal-with-150m-active-users/)

@@ -1,86 +1,201 @@
-# Canonical Design 3: Chat + Presence — the design is a state problem wearing a websocket costume
+# Design Three: Chat and Presence
 
-**Level 13 · The Arena · Session 25 · [INTERVIEW-CRITICAL]**
+## In one breath
 
-## TL;DR
+Chat is a problem about state. Each user holds an open connection to one particular server, messages must arrive in order and not get lost, and offline users must catch up later. Presence, the green dot, is a separate and much looser system.
 
-- Chat's three honest sub-problems: **(1) stateful connections at scale** (websockets pin users to boxes — routing/failover), **(2) message ordering + delivery guarantees** (per-conversation sequence, at-least-once + client dedup), **(3) fan-out to offline devices** (hand off to the notification pipeline from [session 24](canonical_2_feed_notifications.md)).
-- The load-bearing decision: a **connection registry** (`user → gateway node`) so any server can route to whoever holds the socket — or skip the registry and pub/sub per conversation. Pick one, defend it.
-- Ordering truth: **global ordering is a lie you don't need** — order *per conversation* via a per-conversation sequence (single partition / single owner), and let clients render by (seq, sent_at).
-- Presence is a **TTL heartbeat system, not an events system**: "online" = heartbeat seen in last 30 s. Naive presence fan-out (notify all friends on every flap) is the scale killer — batch it, debounce it, and pull-on-open for the long tail.
-- Delivery states (sent/delivered/read) are just more messages — tiny, high-volume, batched. Group chat = same design with per-member cursors; the 10k-member group forces the cursor model.
+## The problem it solves
 
-## Mental Model
+Anita sends "are you coming?" and Bala should see it within a second. Then Bala's train enters a tunnel. The server that held his connection restarts. He opens his laptop as well. Through all of this, no message may vanish and none may appear twice or out of order.
 
-```mermaid
-flowchart LR
-    A["Anita's phone"] -- ws --> G1["gateway 1\n(holds sockets)"]
-    B["Bala's phone"] -- ws --> G2["gateway 2"]
-    G1 --> REG["connection registry (Redis):\nuser → gateway, TTL 60s"]
-    G1 --> CS["chat service:\nassign seq per convo,\npersist to store"]
-    CS --> MQ["per-gateway queues /\npub-sub channel"]
-    MQ --> G2 -- push --> B
-    CS -- "Bala offline?" --> NOTIF["notification pipeline\n(session 24)"]
-    B -- "reconnect: give me\nconvo X since seq 41" --> CS
-    subgraph presence ["Presence (separate, cheaper system)"]
-        HB["heartbeats every 20s"] --> PR["Redis: presence:user\nEXPIRE 30s"]
-        PR -- "debounced changes,\nbatched fan-out" --> SUBS["subscribed friends"]
-    end
+At the same time, every friend's screen wants to know who is online.
+
+You meet these ideas in chat, live dashboards, collaborative editing, agent interfaces that stream progress and any product with live updates.
+
+## Building the picture
+
+Start with one server. Both phones keep a connection open to it, using WebSockets, which let either side send at any time. Anita sends a message, the server saves it and writes it to Bala's connection.
+
+Saving comes first. Only after it is safely stored do you tell Anita "sent." If you confirm first and crash, she believes a lost message was delivered.
+
+Her phone has a weak signal and may send the same message again. So the phone creates an identifier for each message before sending, and the server ignores repeats.
+
+Now add many servers. Anita is connected to the first and Bala to the second. The first server has to find Bala. Keep a directory: this user is on that server, refreshed every so often so stale entries disappear. Look him up and forward the message.
+
+Order matters next. Two people type at once. Give every message in a conversation a sequence number, assigned in one place for that conversation. Everyone displays by that number.
+
+Now Bala is offline. The message is already stored. Send a push notification. When he returns, perhaps to a different server, his phone says, "in this conversation I have everything up to forty one." The server sends what follows. That one move also covers server crashes, tunnels and new devices.
+
+Finally presence. Each phone says "still here" every twenty seconds or so. The server keeps a key that expires after thirty. If the key exists, the user is online. A crashed phone goes offline by itself, with no goodbye needed.
+
+Follow one message all the way. Anita types and presses send. Her phone makes an identifier and sends it over her open connection. Her connection server passes it to the chat service, which assigns the next number in this conversation, forty two, and saves it. Anita now sees one tick. The service looks Bala up in the directory, finds his server and hands the message over. That server writes it to his socket. His phone replies that it has it, and Anita sees two ticks. He opens the chat, and the ticks turn blue.
+
+Now suppose Bala was offline. Everything up to saving is the same. The lookup finds nothing, so a push notification goes out. When he reconnects, his phone says it has up to forty one, and receives forty two.
+
+## The mental model
+
+Think of a post office with counters.
+
+Each resident waits at one counter, and a board shows who is at which. Every letter is first entered in a ledger with a running number for that correspondence, and only then handed over. If someone was away, they say the last number they received, and the clerk hands over the rest.
+
+The counters hold nothing. Close one and residents move to another, and the ledger still has everything.
+
+The picture breaks with presence. A board of who is in the building is always a little out of date, and that is fine.
+
+The takeaway line is this. The store owns the messages, and the connection servers own nothing.
+
+## The types, going deeper
+
+### Connections at scale
+
+A connection server mostly holds idle connections, so memory is the limit long before the processor. A tuned machine can hold hundreds of thousands. State your figure as an assumption and say you would measure it. A load balancer spreads new connections, ideally to the server with the fewest.
+
+**When to pick WebSockets.** Both sides send often, as in chat.
+
+**What it costs.** Heartbeats, reconnection and careful deployments.
+
+**How it fails.** A server dies and hundreds of thousands of phones reconnect at once. Make clients wait a random time, and limit the rate of new connections.
+
+### Routing between servers
+
+A directory maps each user to a server. With several devices it maps to a set of connections. The alternative is publish and subscribe by conversation, where each server listens for the conversations its users belong to.
+
+**When to pick which.** The directory suits mostly one to one chat. Subscriptions suit large rooms.
+
+**What it costs.** The directory needs refreshing. Subscriptions change constantly as people connect.
+
+**How it fails.** A stale entry points to a dead server. Treat a failed delivery as offline; the store still has the message.
+
+### Order and delivery
+
+A single owner per conversation assigns the sequence, for example one Kafka partition chosen by conversation identifier, or an atomic counter for that conversation.
+
+Do not promise one order across all conversations. Nobody can observe it, and providing it would force every message through one point. Say that you are rejecting it on purpose.
+
+The delivery promise is this: stored before confirmed, sent at least once, duplicates removed by identifier, and gaps in the sequence trigger a fetch.
+
+```python
+saved = await store.append(convo_id, client_msg_id, body)
+await socket.send_json({"ack": client_msg_id, "seq": saved.seq})
+await router.deliver(convo_id, saved)
 ```
 
-## What Actually Happens
+The append gives back the existing record if this identifier was already saved. Only then is the sender told, and then others are sent the message.
 
-**One message, Anita → Bala, through every layer:**
+**How it fails.** The sequence owner moves to another server and hands out a number twice. Make the store reject a repeated number within a conversation.
 
-1. **Connections:** Anita's app holds a websocket to gateway-1 (picked by the LB — L4 or least-conn, [load balancer.md](../load%20balancer.md); the connection *is* state now, [stateless_design.md](../compute/stateless_design.md)'s exception clause). Gateway-1 wrote `route:anita → g1` into the **connection registry** (Redis, TTL-refreshed). Capacity math to say aloud: a tuned gateway holds ~100k–1M mostly-idle sockets ([epoll economics — this is literally why event loops exist](../../fundamentals/os/fds_sockets_epoll.md)); 50M concurrent users ≈ 50–500 boxes. Memory, not CPU, is the ceiling.
-2. **Send:** Anita's message hits gateway-1 → chat service. Client attached a **client_msg_id** (UUID minted on-device) — the idempotency key that survives her retries over flaky mobile networks ([the usual contract](../data/idempotency_retries.md)).
-3. **Order + persist:** the conversation's messages must have one authoritative order. Cheapest correct mechanism: all writes for convo-X flow through one owner — a Kafka partition keyed by convo_id, or a per-convo sequence in the message store (Cassandra `(convo_id, seq)` clustering — [LSM-friendly write pattern](../../db/lsm_vs_btree.md), messages are the canonical LSM workload). Assign `seq`, persist, *then* ack Anita ("sent ✓"). Durability before ack — say it explicitly.
-4. **Route:** chat service asks the registry "where is Bala?" → `g2` → pushes over gateway-2's channel (per-gateway queue or Redis pub/sub) → g2 writes to Bala's socket → "delivered ✓✓" flows back as a status message. Registry alternative worth naming: **pub/sub per conversation** (gateways subscribe to convos their users belong to) — simpler routing, more subscription churn; registry wins for 1:1-heavy, pub/sub for huge-group-heavy.
-5. **Offline / reconnect:** Bala's socket is gone (registry miss or TTL-expired entry) → hand the message to the notification pipeline (push notification) and move on. When Bala reconnects — possibly to gateway-5 — the client sends per-convo cursors ("convo X: have up to seq 41") → backfill from the store → dedupe by client_msg_id/seq. **At-least-once + client dedup + seq gaps trigger re-fetch** = the delivery guarantee story, whole and honest. Gateway-1 dying is the same flow: sockets drop, clients auto-reconnect through the LB, registry entries expire, nothing is lost because *the store, not the gateway, owns messages*.
-6. **Group chat (the escalation you should pre-empt):** small groups (≤~200): loop the routing step per member — fine. Large groups (10k+): stop pushing full messages per member; write once to the group's log, keep a **per-member read cursor**, push a lightweight "new message in G" ping and let clients pull the delta — write amplification collapses from O(members) to O(online-and-active members). This is fan-out-on-write → on-read again; [session 24's lesson](canonical_2_feed_notifications.md) wearing different clothes. Read receipts in big groups: aggregate counts, never per-member ticks.
-7. **Presence, the separate system:** every client heartbeats (~20–30 s) → `SETEX presence:bala 30 online`. Online = key exists; offline = TTL lapse (no logout event needed — crash-safe by construction). The trap is the **fan-out on flap**: a subway commuter flaps 20×/hour × 500 contacts = 10k notifications/hour *per user*. Fixes, all three: **debounce** (state must hold N seconds before broadcasting), **batch** (presence deltas every ~10 s, not per-event), **pull-on-open** (presence of your visible contact list is fetched when you open the app; only actively-viewed conversations get live subscriptions).
+### Message storage
 
-## The Opinionated Take
+Messages are mostly appended and read as "the latest in this conversation." Group them by conversation and sort by sequence. Very busy conversations grow without limit, so split each by time window as well.
 
-- **The store owns messages; gateways own nothing.** Every hard failure question (node death, reconnect, multi-device) melts if gateways are dumb socket-holders and truth lives in the log + cursors. Design gateways to be killable mid-conversation and say so proactively.
-- **Choose per-conversation ordering and refuse global ordering out loud.** "Two unrelated conversations don't need a mutual order" kills a whole class of accidental-consensus complexity. If the interviewer pushes cross-convo ordering, that's a feature negotiation, not a systems requirement.
-- **Presence is an eventually-consistent gossip product, not a correctness product.** 10 s of staleness is invisible; the systems that melt are the ones that treated it as real-time truth. Budget presence at 1/10th the rigor of messaging and spend the savings on delivery cursors.
-- **Multi-device is not an edge case** (phone + laptop): registry maps user → *set* of connections; delivery states move to per-device cursors with "read anywhere = read everywhere" merged server-side. Mention it before they do; it's a 1-sentence add if designed in, a redesign if not.
-- Where this breaks: E2E encryption changes the server's role (blind relay + per-device key fan-out — server-side search and backfill get hard); federation (Matrix-style) turns ordering into a genuinely distributed problem. Name them as out-of-scope deliberately.
+**When to pick a wide column store such as Cassandra.** Very high write volume and huge history.
 
-## Interview Ammo
+**What it costs.** You design tables around the queries you know.
 
-1. **"How do you scale websockets horizontally?"** — Sockets pin state to boxes → connection registry (or convo pub/sub) for routing, LB with least-conn, gateways as disposable socket-holders, reconnect-with-cursor as the universal recovery. Capacity: ~100k+ idle conns/box, memory-bound.
-2. **"How do you guarantee delivery and order?"** — Per-convo seq assigned by single owner (partition), durable before ack, at-least-once push, client dedup by client_msg_id, gap-detection triggers backfill. Global order: explicitly not needed — say why.
-3. **"What happens when a gateway dies with 200k connections?"** — Clients reconnect through LB (jittered backoff or you self-DDoS — [retry doctrine](../data/idempotency_retries.md)), registry TTLs expire stale routes, cursors backfill missed messages from the store. Loss: zero messages, ~seconds of latency. The reconnect *stampede* is the real risk — connection-rate limiting at the LB.
-4. **"Design presence for 50M users."** — Heartbeat + TTL key = state; debounce + batch + pull-on-open = fan-out control; the flapping-commuter arithmetic as the motivating example. Presence is allowed to lie for 10 seconds.
-5. **"How does 1:1 design change for 25k-member groups?"** — Write-once log + per-member cursors + ping-and-pull instead of per-member push; receipts become aggregates. It's the fan-out-on-write→read transition; bonus points for naming the threshold reasoning from session 24.
+**How it fails.** One enormous partition slows every read of that room. Start with Postgres if the scale allows.
 
-## Practice Rep (60 min, pass/fail)
+### Delivery marks and groups
 
-1. **35 min, recorded: full chat design** against [`System Design Challenge Simulator.md`](../System%20Design%20Challenge%20Simulator.md), demanding these escalations: gateway crash mid-send; user on 2 devices; group grows 50 → 50,000; "why is Anita seeing messages out of order?"
-2. **15 min: presence mini-design** from a cold start — must include heartbeat/TTL mechanism, the flap arithmetic, and all three fan-out controls.
-3. **10 min: self-grade** against: durability-before-ack stated? client_msg_id dedup present? cursor-based reconnect (not "resend everything")? global ordering explicitly rejected? group-chat cursor pivot articulated with a threshold?
+Sent comes from the server after saving. Delivered comes from the recipient's device. Read comes from the app when the conversation is opened. Each is a small message on the same path, and they can be batched.
 
-**Pass:** all four escalations answered without redesign-on-the-fly (the design already contained the answer), and self-grade ≥4/5.
-**Fail:** any answer that required inventing new architecture mid-escalation (means the core design was incomplete), or presence designed as per-event fan-out.
+Pause here. A group has fifty thousand members. Do you push each message to each one? No. Write it once to the group's log, keep a read position per member, and send online members a small "something new" signal so they fetch it. Show read counts, not a tick for every person.
 
-## Self-Check (5 questions, answers at bottom)
+**How it fails.** Per member receipts in a large group create far more traffic than the messages.
 
-1. Why must the server persist a message before acking "sent," and what does the client_msg_id add on top?
-2. Your registry says Bala is on g2, but g2 just crashed. Trace the message's path to Bala's eyeballs.
-3. Why is a per-conversation sequence sufficient — construct the case where users would notice its absence, and the case where global ordering would matter (and doesn't exist).
-4. Compute the presence fan-out load: 5M online users, average 300 contacts, 4 state flaps/user/hour, naive per-event broadcast. Then apply the three controls and re-estimate.
-5. WhatsApp-style ✓/✓✓/blue-✓ — where does each transition originate, and why are these just messages?
+### Presence
 
----
+Naive presence tells every contact about every change. A commuter's signal drops twenty times an hour. With five hundred contacts, that one person causes ten thousand updates.
 
-<details><summary>Answers</summary>
+Work the total. Five million online users, three hundred contacts and four changes an hour is six billion updates an hour, over one and a half million a second.
 
-1. Ack = a durability promise; ack-then-persist has a crash window where the sender believes a lost message was sent (the worst failure class: silent loss). client_msg_id makes the sender's retry safe: server dedupes, so "timeout → resend" can't double-post — at-least-once from the client, exactly-once effect in the log.
-2. Send hits registry → g2 → connection refused/timeout → treat as offline: persist stands (store owns it), fire push notification, done. Bala's client reconnects (new gateway g5), registry updates, cursor backfill pulls seq > last-seen from the store. The crash cost Bala seconds of latency, not data.
-3. Users only perceive order *within* a conversation (a reply before its question is the visible bug — per-convo seq fixes exactly that). Across conversations, "message in chat A vs chat B" has no user-meaningful order; imposing one would require cross-partition coordination (consensus tax) for a property nobody can observe.
-4. Naive: 5M × 4 × 300 = 6B presence events/hour ≈ 1.7M/s — dead on arrival. Debounce (kill sub-30s flaps, ~÷4) → batch at 10 s windows (events become digests, ~÷5–10) → pull-on-open (broadcast only to contacts with the app foregrounded + you visible, commonly ~÷10+) → order of thousands-to-tens-of-thousands/s. Showing ~1.7M/s → ~10k/s *is* the answer.
-5. ✓ sent: server persisted (server-origin). ✓✓ delivered: recipient device acked receipt (device-origin, flows back through their gateway). Blue read: recipient opened the convo (app-origin). Each is a tiny status message riding the same pipe — same ordering, same at-least-once + dedup, batched aggressively because they're 3× message volume at 1% of the importance.
+Three controls bring it down. Wait a few seconds before announcing a change, so flickers cancel out. Send changes in batches every ten seconds. And send them only to people currently looking, fetching the rest when a screen opens.
 
-</details>
+**What it costs.** The green dot can be wrong for several seconds.
+
+**How it fails.** A server restart marks everyone offline and back again, causing a wave. The waiting period absorbs it.
+
+### Several devices and what is out of scope
+
+Each device keeps its own received position, and reading on one marks it read on all. Say this early. End to end encryption means the server relays what it cannot read, which makes search and history much harder. Name it as out of scope unless asked.
+
+### How to say it in the room
+
+Split the problem into three at the start: holding connections, ordering and delivering messages, and reaching offline users. Then say presence is a fourth, looser system. That outline alone shows you know where the difficulty is.
+
+Estimate connections and messages separately. Ten million users online at a few hundred thousand per server needs tens of servers. A billion messages a day is around twelve thousand a second on average, with higher peaks. Connections size the gateway fleet, and messages size the store.
+
+State the guarantee before the boxes: "Saved before confirmed, at least once delivery, duplicates removed by identifier, order within a conversation only."
+
+### Where people get confused
+
+A WebSocket does not guarantee delivery. The connection can look open while the phone is gone. Only an acknowledgement from the other side tells you it arrived.
+
+Device clocks cannot order messages, since they can be minutes apart. Show the device time if you like, and order by the server's number.
+
+And push notifications are not a delivery channel you can rely on. The phone may delay or drop them. Treat them as a nudge to open the app and fetch.
+
+### Offline history and unread counts
+
+A user who has been away for a week should not receive everything at once. Send the latest page of each conversation and fetch older messages as they scroll. To show unread counts, keep the last read number for each user and conversation, and subtract it from the latest number. Then no separate counter has to be updated for every message.
+
+Attachments do not travel through the chat path. The phone uploads the photo to object storage and sends a message holding only its reference. That keeps connection servers light.
+
+Also decide how long messages are kept, and what deletion means. "Delete for everyone" is a new event that devices apply to what they already hold, and an offline device applies it when it next syncs.
+
+### Abuse and limits
+
+Cap how fast one account can send, and how large a message or group can be, so one script cannot flood a room. Check membership on the server for every send and every history request. A conversation identifier from the client proves nothing about who may read it.
+
+## In the real world
+
+Discord's engineering blog describes storing messages in Cassandra, partitioned by channel and a time window of about ten days, and ordered by message identifiers that are sortable by time. They added the window because partitioning by channel alone let partitions grow without bound.
+
+## Questions to sit with
+
+One. Why save before confirming "sent"?
+
+Answer: A confirmation is a promise that the message will not be lost. Confirm first and a crash loses it silently. The client identifier then makes a retry harmless.
+
+Two. The directory says Bala is on a server that has just crashed.
+
+Answer: Delivery fails, so treat him as offline and send a push. He reconnects elsewhere and asks for everything after his last number.
+
+Three. Anita sees a reply above its question.
+
+Answer: Ordering used device clocks or arrival time. Order by the conversation's sequence number.
+
+Four. A deployment restarts all connection servers together.
+
+Answer: A reconnection flood. Roll a few at a time, ask clients to move gradually and add random delay.
+
+Five. A user's message shows "sending" for a minute, then appears twice.
+
+Answer: Each retry had a new identifier. Create it once on the device and reuse it.
+
+Six. The interviewer wants one global order across chats.
+
+Answer: Ask what user behaviour needs it. It would funnel all writes through one sequencer for something nobody can see.
+
+Seven. How would you show "typing"?
+
+Answer: Send it live to people viewing the conversation, never store it, and let it expire after a few seconds.
+
+## Practice
+
+**Task one, thirty five minutes, record yourself.** Design chat, then face: a server crash during a send, a second device, a group growing from fifty to fifty thousand and messages out of order. **Pass:** your design already answers them. **Fail:** you invent new parts for each.
+
+**Task two, fifteen minutes.** Design presence from nothing. **Pass:** expiry keys, the flicker arithmetic and all three controls. **Fail:** every change is broadcast.
+
+**Task three, forty minutes.** Build two FastAPI instances with Redis between them, and reconnect with a last sequence number. **Pass:** you stop one instance and nothing is lost or repeated. **Fail:** messages disappear.
+
+## Related docs
+
+- [Async request patterns](../requests/async_request_patterns.md)
+- [Load balancer](../load%20balancer.md)
+- [Idempotency and retries](../data/idempotency_retries.md)
+- [Design two: feed and notifications](canonical_2_feed_notifications.md)
+- [System design challenge simulator](../System%20Design%20Challenge%20Simulator.md)
+
+## Sources
+
+- [How Discord stores billions of messages](https://discord.com/blog/how-discord-stores-billions-of-messages)

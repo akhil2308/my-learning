@@ -1,98 +1,188 @@
-# Canonical Design 1: URL Shortener + Distributed Rate Limiter — the two openers; win them on trade-off talk, not features
+# Design One: A URL Shortener and a Distributed Rate Limiter
 
-**Level 13 · The Arena · Session 23 · [INTERVIEW-CRITICAL]**
-*Format note for all Arena docs: two worked designs per session. Read = 30 min; rep = re-derive one against `../System Design Challenge Simulator.md` in 25 min.*
+## In one breath
 
-## TL;DR
+These two are common opening interview designs. The interviewer already knows the answers, so they are watching how you think. Say what is needed, estimate the size, draw the simplest design, then say what breaks first.
 
-- Both are **screening designs**: the interviewer knows every answer; they're grading your *process* — requirements → numbers → simple design → scaling story → failure modes. Volunteer the trade-offs before being asked.
-- URL shortener pivots on exactly two decisions: **how keys are generated** (counter+base62 vs random+collision-check) and **read-path caching** (it's a 100:1 read-heavy redirect machine). Everything else is garnish.
-- Rate limiter pivots on: **algorithm** (token bucket, say why), **where state lives** (Redis, atomic via Lua), and **the distributed accuracy trade** (per-node vs central vs sync'd — pick approximate-but-fast and defend it).
-- Numbers to have loaded: shortener — 100M new/month ≈ 40 writes/s, 4k redirects/s, 6-char base62 = 56B keyspace. Limiter — decision must add **<1–2 ms**; one Redis instance ≈ 100k ops/s → shard by key when past it.
-- Both end the same senior way: "here's what breaks first and what I'd measure" — cache stampede on a viral link; hot-key on a single abusive API key.
+## The problem it solves
 
-## Mental Model
+A shortener turns a long web address into a tiny one, and sends anyone who opens the tiny one to the original. A rate limiter decides, before every request, whether this caller has had too much.
 
-```mermaid
-flowchart LR
-    subgraph shortener ["URL shortener (read-heavy)"]
-        U["GET /aB3xK9"] --> CDN["CDN/edge?"] --> LB1["LB"] --> S1["stateless svc"]
-        S1 --> RC["Redis: code→URL\n(hot 20%)"]
-        RC -- miss --> PG["Postgres:\ncode PK → url"]
-        W["POST /shorten"] --> KG["key gen:\ncounter-range + base62"]
-        KG --> PG
-    end
-    subgraph limiter ["Rate limiter (latency-critical)"]
-        R["request"] --> GW["gateway middleware"]
-        GW --> LUA["Redis Lua:\ntoken bucket per key\n(atomic check+decrement)"]
-        LUA -- "allow" --> UP["upstream"]
-        LUA -- "deny" --> R429["429 + Retry-After"]
-        GW -. "Redis down?\nfail-open + local fallback" .-> UP
-    end
+Both look small. That is why they are popular. Nothing hides a weak process. A candidate who jumps to boxes, lists five databases and picks none, and never mentions failure has shown exactly what the interviewer wanted to find out.
+
+You meet the same ideas at work: generating identifiers without collisions, caching a heavily read value, and sharing a counter between many servers.
+
+## Building the picture
+
+Start with the shortener. Someone sends a long address. You give it a short code and save the pair. Later someone opens the code, you look it up and redirect them.
+
+How big is this? Suppose a hundred million new links a month. A month is about two and a half million seconds, so that is roughly forty writes a second. That is tiny. If each link is opened a hundred times, reads are about four thousand a second. That is moderate. A record of about five hundred bytes gives fifty gigabytes a month, or around six hundred gigabytes a year.
+
+Now you know the shape. Writing is easy, reading dominates, and one primary database with read replicas can hold it for years. You can say out loud that you will not split the database yet, and why.
+
+Next, the code. If you take six characters from letters in both cases and digits, there are sixty two choices per character, about fifty six billion codes. At a hundred million a month that lasts decades.
+
+How do you pick a code nobody has used? Keep a counter and write the number using those sixty two characters, which is called base sixty two. Asking a central counter for every link would make it a bottleneck, so each server takes a block of a million numbers at once and uses them locally. No two servers can produce the same code.
+
+Then reads. Popular links are opened far more than the rest, so put them in Redis. A miss goes to the database and fills the cache.
+
+Now the limiter. It sits in front of every request, so it must answer in a millisecond or two. Each caller gets a bucket of tokens that refills steadily. A request takes one token. If the bucket is empty, refuse.
+
+With many servers, the bucket must be shared, so it lives in Redis. Reading the count, deciding and writing back as three steps lets two servers both spend the last token. So the whole thing runs as one small script inside Redis.
+
+Follow one link from start to finish. A user submits a long address. The server takes the next number from its block, say five million and seven, writes it in base sixty two as a few characters, and saves the code with the address in Postgres. Later a stranger opens the short link. The server checks Redis, misses, reads the row by its key, stores it in Redis with an expiry and answers with a redirect. The next thousand visitors are served from Redis and never touch the database.
+
+Now follow one limited request. A caller with an empty bucket sends a request. The gateway runs the script in Redis, which adds the tokens earned since last time, finds less than one and says no. The gateway replies with the refusal status and how long to wait. The service behind it never hears about the request.
+
+## The mental model
+
+Think of a cloakroom and a turnstile.
+
+The cloakroom hands you a small numbered tag for a large coat. To avoid two clerks giving the same number, each clerk takes a roll of numbers in advance. That is the shortener.
+
+The turnstile lets you through while your card has credit, and the credit tops up slowly. All turnstiles read the same card balance. That is the limiter.
+
+The picture breaks at popularity. A cloakroom never has a million people asking about the same coat, and a short link can.
+
+The takeaway line is this. Estimate first, because the numbers tell you how little you need to build.
+
+## The types, going deeper
+
+### Requirements to ask first
+
+For the shortener: can users choose their own alias, do links expire, do we need click counts, and how fast must redirects be? For the limiter: what is limited, by what key, with what burst, and what should happen if the limiter itself is down?
+
+**When to ask them.** In the first two or three minutes.
+
+**What it costs.** A little time you will get back.
+
+**How it fails.** You design custom analytics that nobody asked for and run out of time before failures.
+
+### Choosing how to make codes
+
+Hashing the long address gives the same code for the same address, but different addresses can collide when you cut the hash short. Random codes with a retry on collision are simple and fine while the space is mostly empty. A counter with ranges never collides and needs almost no coordination.
+
+Pick the counter and state its weakness: codes are guessable in order. If guessing matters, scramble the number with a secret, reversible mapping, or use random codes. Also say that a short link should never be the only thing protecting private content.
+
+**What it costs.** A server that dies loses its unused numbers. That is harmless, because gaps do not matter.
+
+**How it fails.** Two servers are given the same range because the counter was reset from an old backup.
+
+### The redirect itself
+
+A permanent redirect, status 301, may be remembered by browsers, so later clicks skip your server. A temporary redirect, status 302, keeps them coming to you.
+
+**When to pick which.** Choose temporary if you want click counts or the ability to change or disable a link. Choose permanent to shed load.
+
+Count clicks by sending an event to a queue and adding them up later. Never update a counter in the database during the redirect.
+
+### Reading at scale
+
+The path is cache, then a lookup by primary key, then fill the cache with an expiry. Also remember that a code does not exist, for a short while, or attackers requesting random codes will reach your database every time.
+
+Pause here. One link goes viral. Can you split that key across servers? No. Splitting helps when you have many keys. For one very hot key you make copies: a cache inside each server, and a content delivery network near users. And when it expires, let only one request rebuild it while the others wait.
+
+**How it fails.** The popular entry expires and thousands of requests hit the database together, called a stampede.
+
+### The limiter's algorithm and state
+
+Token bucket allows bursts and holds an average rate, using two numbers per key. A fixed window allows a double burst at the boundary. A log of timestamps is exact but memory hungry. Say token bucket, give one reason, and move on.
+
+```python
+tokens = min(capacity, tokens + (now - last) * rate)
+allowed = tokens >= 1
+if allowed:
+    tokens -= 1
 ```
 
-## What Actually Happens
+These lines refill and spend the bucket. In production they run inside a Redis script so nothing can interleave, and the key gets an expiry so idle callers cost nothing.
 
-### Design A — URL shortener (walk this order out loud)
+**What it costs.** One network round trip on every request.
 
-1. **Requirements (2 min):** shorten, redirect (301 vs 302 — pick 302 if analytics matter, say why: 301 is cached by browsers, you lose the hit), optional TTL/custom alias. Non-functional: 100M new URLs/month, 100:1 read:write, p99 redirect <50 ms, redirects must survive DB trouble.
-2. **Estimate (2 min):** writes ≈ 100M/2.6M s ≈ **40/s** (trivial). Reads ≈ **4k/s** average, 5–10× peak. Storage: 100M × ~500 B ≈ 50 GB/yr — one Postgres, partitioned later, no sharding drama; *say* "this fits one primary + replicas, I won't shard preemptively" ([capacity method](../resilience/capacity_estimation.md)).
-3. **Key generation — the decision the interview hinges on.** Options: (a) hash the URL (md5→6 chars): collisions + same-URL-same-code semantics questions; (b) random 6-char + retry-on-collision: fine at low occupancy; (c) **counter + base62** (my pick): a ticket server / DB sequence hands each app instance a **range** (e.g., 1M IDs) it burns through locally — no per-request coordination, no collisions by construction, keys get longer only when the counter does. Weakness to volunteer: sequential codes are enumerable → mix in a per-ID secret permutation (or just accept it; scan-ability is rarely a real threat — saying *that* is senior). Cross-ref: [id_generation.md](../data/id_generation.md) — this is Snowflake-lite.
-4. **Read path:** `GET /aB3xK9` → Redis `code→url` (hot subset; 20% of keys serve 90% of hits) → miss → Postgres PK lookup → backfill cache with TTL. p99 dominated by one Redis hop. A viral link is a **hot key + stampede** risk: singleflight/lock-on-miss so one miss rebuilds ([caching.md's stampede kit](../caching.md)); a truly viral code belongs in CDN/edge cache with a short TTL — a 302 from the edge is the endgame.
-5. **Failure modes to volunteer:** Redis down → DB absorbs 4k/s point lookups on PK (survivable — *know* that it's survivable, that's why you estimated); a range-holding app instance dies → its unissued IDs are lost forever (harmless — gaps don't matter, say so); DB primary fails → redirects keep working from cache + replicas (reads), shortening degrades — graceful, acceptable, stated.
-6. **Extensions they'll poke:** analytics (don't count synchronously — emit event to Kafka, aggregate offline), custom aliases (unique constraint, first-write-wins), expiry (TTL column + lazy delete on read + batch sweeper — never a synchronous scan).
+**How it fails.** Server clocks disagree and refill unevenly, so take the time from Redis.
 
-### Design B — Distributed rate limiter
+### Scaling and failing the limiter
 
-1. **Requirements:** per-API-key and per-IP limits, e.g. 100 req/s sustained with bursts; the check sits **on the request path of every call** → the limiter's own latency budget is ~1–2 ms; smooth limiting (no fixed-window edge bursts); works across N gateway nodes.
-2. **Algorithm (pick, don't survey):** **token bucket** — refill rate = sustained limit, capacity = burst allowance; O(1) memory per key, natively burst-friendly. Mention sliding-window-log as the precise-but-memory-hungry alternative and fixed-window's double-burst-at-boundary flaw in one sentence each, then move on ([algorithms already in rate_limiting.md](../requests/rate_limiting.md)).
-3. **State placement — the real question.** Per-node in-memory: fastest, but N nodes × 100/s = N×limit actual (only OK behind consistent-hash routing). Central Redis: accurate, +1 network hop, and the bucket update **must be atomic** — read-modify-write from N gateways is a [textbook race](../../fundamentals/concurrency/threads_locks_queues.md) → **Lua script** computes refill+check+decrement server-side in one atomic step (single-threaded Redis is the lock, [redis_internals.md](../../db/redis_internals.md)). My pick: Redis+Lua, because accuracy across nodes is usually the point of *distributed* limiting.
-4. **The Lua bucket, narrated:** keys `bucket:{apikey}` storing `tokens, last_refill_ts`; script: elapsed = now−last; tokens = min(capacity, tokens + elapsed×rate); if tokens ≥ 1 → decrement, allow; else deny with the math for `Retry-After`. TTL on the key = idle cleanup for free.
-5. **Scale + hot keys:** 100k decisions/s saturates one Redis → shard buckets by key hash (each key's state lives whole on one shard — no cross-shard consistency needed, which is why this shards trivially). One abusive key hammering one shard is the hot-key case: a local **pre-filter** (approximate per-node bucket that only consults Redis when near the limit) cuts 90% of Redis traffic for well-behaved keys.
-6. **Failure policy — always volunteer it:** Redis unreachable → **fail-open** (allow + log + alarm) for product APIs (availability > perfect limiting), fail-closed only for abuse-critical edges (login, OTP). Degrade to per-node local buckets during the outage — approximate limiting beats none. Return `429` + `Retry-After` so well-behaved clients back off properly ([idempotency_retries.md](../data/idempotency_retries.md) contract).
+Each caller's bucket is independent, so you can spread keys over several Redis servers easily. A single abusive caller makes one hot key. A rough local limit in each server can reject the obvious flood before it reaches Redis.
 
-## The Opinionated Take
+If Redis is unreachable, decide in advance. For ordinary product traffic, let requests through, use a rough local limit and raise an alarm. For login and one time codes, refuse, because unlimited attempts are the incident. Answer refusals with status 429 and a suggested wait.
 
-- **Open every design with numbers or drown.** The 2-minute estimate (40 writes/s! 50 GB/yr!) is what licenses every simplification after it — "this fits one Postgres" is a *conclusion*, not a guess. Skipping estimation is the #1 mid-level tell.
-- **Pick one option and defend it; survey ≤1 sentence per rejected alternative.** "We could use A, B, or C…" with no verdict reads as junior. The verdict-with-stated-weakness ("counter+base62; yes it's enumerable; here's why I don't care") reads as senior.
-- **Name the failure mode before the interviewer does** — stampede, hot key, Redis-down policy. It converts the follow-up gauntlet into a conversation you're leading.
-- When this format breaks: staff+ interviews where the prompt is deliberately ambiguous ("design rate limiting *for our platform*") — then the requirements interrogation *is* the interview; spend 10 minutes there, not 2.
+### Failure modes to volunteer
 
-## Interview Ammo
+For the shortener: if the cache dies, the database takes four thousand simple lookups a second, which it can survive, and you know that because you estimated. If the primary database fails, existing links still redirect from cache and replicas, and creating new links pauses until a new primary is chosen.
 
-1. **"301 or 302 for the redirect?"** — 302 if you want analytics/mutability (301 gets cached by browsers permanently → you never see repeat hits); 301 if you want to shed traffic. State the trade, pick per requirements.
-2. **"How do you avoid key collisions at scale?"** — Don't have them: pre-allocated counter ranges per instance + base62. No coordination per request, no birthday math. Random+retry is acceptable; hashing needs collision handling — know why you didn't pick them.
-3. **"Fixed window vs sliding vs token bucket?"** — Fixed: 2× burst at boundaries. Sliding log: exact, O(requests) memory. Token bucket: O(1), bursts by design, industry default. Then: "the accuracy question matters less than where the state lives."
-4. **"Your rate limiter's Redis dies — what happens?"** — Stated policy: fail-open + local approximate fallback + alert for product traffic; fail-closed for auth/OTP. "I choose availability over enforcement for most endpoints, and I choose it *in advance*."
-5. **"How does the shortener handle a link going viral?"** — Hot key: edge/CDN cache with short TTL serving the 302, singleflight on cache miss, and the observation that one key can't be sharded — replication (cache tiers), not partitioning, absorbs hot reads.
+For the limiter: a slow Redis is worse than a dead one, because every request waits. Give the call a very short timeout.
 
-## Practice Rep (60 min, pass/fail)
+### Extensions the interviewer may add
 
-Two timed rounds against [`System Design Challenge Simulator.md`](../System%20Design%20Challenge%20Simulator.md) (or a wall + voice recorder):
+For custom aliases, rely on a unique constraint so the first writer wins, and keep aliases out of the space your counter produces. For expiry, store the time on the row, check it when reading, and clean up later in small batches. For abuse, check new addresses against a blocklist, since shorteners are used to hide harmful links.
 
-1. **25 min: re-derive the rate limiter** from a cold prompt ("design rate limiting for a public API") — requirements (≤3 min), estimate, architecture, Lua-atomicity point, shard story, failure policy. Record it.
-2. **15 min: shortener lightning round** — answer, out loud, the 5 Interview Ammo questions plus "how would you add analytics?" without opening the doc.
-3. **10 min: self-grade** the recording against this checklist: numbers stated before architecture? one verdict per decision with a named weakness? failure modes volunteered unprompted? Retry-After/429 contract mentioned?
+### How to say it in the room
 
-**Pass:** the 25-min recording covers all six segments with numbers preceding architecture, and self-grade finds ≥3 of 4 checklist items present; lightning round ≥5/6 answered without notes.
-**Fail:** architecture before estimation, any decision presented as an unranked option list, or failure modes only appearing when the checklist reminded you.
+Spend about two minutes on requirements, two on numbers, then draw. For each decision, use one sentence for the choice, one for the reason and one for the weakness. For example: "I will use a counter with ranges, because it cannot collide. The codes are guessable, which I would accept unless links must be private." Rejected options get one sentence each.
 
-## Self-Check (5 questions, answers at bottom)
+Say your conclusion from the estimate before you move on: "This fits one primary with replicas, so I will not split it yet." That sentence is what licenses the simple design.
 
-1. Why is a ticket-server range allocation better than a per-request global counter?
-2. Where exactly is the race condition in a naive Redis rate limiter, and what makes Lua the fix?
-3. A shortener code is enumerable (sequential base62). Construct the actual threat, then argue whether it matters.
-4. Why does the rate limiter shard trivially while the viral short link can't be sharded at all?
-5. What's your Redis-down policy for the limiter and why does it differ by endpoint class?
+Then raise the failures yourself, before you are asked. A viral link, a dead cache and a hot caller are the three to name. It turns a round of questions into a conversation you are leading.
 
----
+### Where people get confused
 
-<details><summary>Answers</summary>
+A rate limiter that is slightly wrong is usually fine. A shortener that gives one code to two addresses is not. Know which part of each design must be exact.
 
-1. One network round-trip per *million* IDs instead of per request: instances allocate a range (atomic increment by 1M), then mint locally at memory speed. Coordination cost amortizes to ~zero; instance death just wastes a harmless gap.
-2. GET tokens → compute → SET tokens is read-modify-write across concurrent gateways: two readers see the same token count and both allow. Lua executes the whole refill+check+decrement inside single-threaded Redis — serialized by the event loop, atomic by construction.
-3. Threat: crawl codes to discover private URLs. It matters only if short links are treated as secrets (they shouldn't be — no auth-bearing URLs); mitigate with a keyed permutation of the counter or random keys if the product genuinely promises unguessability. Saying "the mitigation is cheap but the threat model is usually empty" is the senior answer.
-4. Limiter state is per-key and self-contained — hash keys across shards, every decision touches one shard. The viral link is *one* key with massive read demand: partitioning can't split a single key; you replicate it outward (Redis → CDN edge) instead. Partition for many keys, replicate for hot ones.
-5. Fail-open with local approximate fallback for product APIs (a minute of unenforced limits is cheaper than a minute of 100% 429s), fail-closed for abuse-magnet endpoints (login, OTP, signup) where unlimited traffic is itself the incident. The class difference is the cost asymmetry of the two errors.
+And a cache is not a second database. If it is emptied, the design must still give correct answers, only slower. Check that by asking what happens on a cold start, when every request misses at once. The answer is a warm up, a limit on concurrent rebuilds, or enough database capacity to carry it.
 
-</details>
+## In the real world
+
+Stripe describes limiting request rates with token buckets stored in Redis, alongside a limit on concurrent requests, and letting requests through if the limiting code itself fails.
+
+Where these designs get harder is when the question is deliberately vague, such as "limit our platform." Then the questions you ask are most of the interview.
+
+## Questions to sit with
+
+One. Why hand out ranges of numbers and not ask the counter each time?
+
+Answer: One round trip per million links and not one per link, so the counter is no longer a bottleneck or a constant dependency. The price is gaps when a server dies.
+
+Two. Where exactly is the race in a simple Redis limiter?
+
+Answer: Between reading the token count and writing it. Two servers read one token and both spend it. A script runs as a single step.
+
+Three. Should codes be hard to guess?
+
+Answer: It depends on the promise. If links may point to private pages, yes, use random or scrambled codes, and still require access control at the destination.
+
+Four. The marketing team wants to change where a link points.
+
+Answer: Use temporary redirects, update the row and remove the cached entry. Links already cached permanently in browsers cannot be recalled.
+
+Five. A million requests a minute arrive for codes that do not exist.
+
+Answer: Cache the "not found" result briefly and rate limit the caller. A compact set of existing codes, such as a Bloom filter, can also reject many without a lookup.
+
+Six. The limiter must now work in three regions.
+
+Answer: A global counter adds a long round trip to every request. Give each region a share of the limit and accept slight over admission, unless the limit is about money.
+
+Seven. The interviewer says traffic is ten times your estimate.
+
+Answer: Reads are now forty thousand a second, so lean on the content delivery network and more cache. Writes of four hundred a second still fit one primary.
+
+## Practice
+
+**Task one, twenty five minutes, record yourself.** Design rate limiting for a public API from a blank page. **Pass:** numbers before boxes, one choice per decision with its weakness, the atomic update explained and a stated policy for a dead Redis. **Fail:** you list options without choosing.
+
+**Task two, fifteen minutes.** Answer the seven questions above out loud without reading, then add click analytics to the shortener. **Pass:** at least five clean answers and analytics kept off the redirect path. **Fail:** you count inside the request.
+
+**Task three, thirty minutes.** Write the shortener's create and redirect endpoints with range allocation. **Pass:** two copies run together and never produce the same code. **Fail:** you cannot show it.
+
+## Related docs
+
+- [Rate limiting](../requests/rate_limiting.md)
+- [Caching](../caching.md)
+- [Capacity estimation](../resilience/capacity_estimation.md)
+- [Identifier generation](../data/id_generation.md)
+- [System design challenge simulator](../System%20Design%20Challenge%20Simulator.md)
+
+## Sources
+
+- [Scaling your API with rate limiters, Stripe](https://stripe.com/blog/rate-limiters)
